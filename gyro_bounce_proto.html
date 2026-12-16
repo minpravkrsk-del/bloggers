@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Ракетка — прототип набивания</title>
+<style>
+  html, body { margin:0; padding:0; height:100%; overflow:hidden; background:#101418;
+    -webkit-user-select:none; user-select:none; touch-action:none; }
+  #cv { display:block; width:100vw; height:100vh; }
+  .hud { position:fixed; top:calc(8px + env(safe-area-inset-top)); left:12px; right:12px;
+    display:flex; justify-content:space-between; align-items:flex-start; pointer-events:none;
+    font-family:-apple-system, 'Segoe UI', Roboto, sans-serif; color:#dfe8f0; }
+  .hud .num { font-size:34px; font-weight:700; line-height:1; text-shadow:0 2px 8px rgba(0,0,0,.6); }
+  .hud .lbl { font-size:11px; letter-spacing:.12em; text-transform:uppercase; opacity:.55; margin-top:3px; }
+  .hud .right { text-align:right; }
+  #toggleShadow { position:fixed; right:12px; bottom:calc(14px + env(safe-area-inset-bottom));
+    background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.18); color:#dfe8f0;
+    font-family:inherit; font-size:12px; padding:8px 12px; border-radius:20px; z-index:30; }
+  .ovl { position:fixed; inset:0; background:rgba(10,14,18,.92); z-index:40;
+    display:flex; flex-direction:column; justify-content:center; align-items:center;
+    font-family:-apple-system, 'Segoe UI', Roboto, sans-serif; color:#e8eef4; padding:24px; text-align:center; }
+  .ovl h1 { font-size:30px; margin:0 0 10px; font-weight:800; letter-spacing:.02em; }
+  .ovl p { font-size:15px; line-height:1.55; opacity:.85; max-width:420px; margin:6px 0; }
+  .ovl .k { color:#ffd66e; font-weight:600; }
+  .btn { margin-top:22px; background:#ffd66e; color:#14181c; border:none; font-weight:800;
+    font-size:17px; padding:14px 40px; border-radius:26px; font-family:inherit; }
+  #over { display:none; }
+  #over .score { font-size:52px; font-weight:800; margin:4px 0; }
+  #over .rec { font-size:14px; opacity:.6; margin-bottom:8px; }
+  #sensorWarn { display:none; position:fixed; left:12px; right:12px;
+    bottom:calc(60px + env(safe-area-inset-bottom)); z-index:35; background:rgba(255,90,70,.16);
+    border:1px solid rgba(255,90,70,.5); color:#ffb3a7; padding:10px 14px; border-radius:12px;
+    font-family:inherit; font-size:13px; line-height:1.45; }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div class="hud">
+  <div><div class="num" id="score">0</div><div class="lbl">набивания</div></div>
+  <div class="right"><div class="num" id="best">0</div><div class="lbl">рекорд</div></div>
+</div>
+<button id="toggleShadow">Подсказка падения: вкл</button>
+<div id="sensorWarn">Датчики наклона недоступны — играю в режиме мыши/касания:<br>двигай точку-ракетку пальцем, тап — рывок вверх.</div>
+
+<div class="ovl" id="start">
+  <h1>Ракетка</h1>
+  <p>Держи телефон <span class="k">горизонтально, экраном вверх</span>.</p>
+  <p>Наклоны — мячик перекатывается. Наклон сильнее&nbsp;35° — укатится и упадёт.</p>
+  <p><span class="k">Резкий короткий толчок вверх</span> — подбрасывает мячик. Пока он летит — его не видно. Успей подставить ракетку.</p>
+  <p>Мячик возвращается в точку касания. Промажешь краем — он улетел.</p>
+  <button class="btn" id="startBtn">Играть</button>
+</div>
+
+<div class="ovl" id="over">
+  <h1 id="overTitle">Улетел!</h1>
+  <div class="score" id="overScore">0</div>
+  <div class="rec" id="overRec">рекорд: 0</div>
+  <button class="btn" id="againBtn">Ещё раз</button>
+</div>
+
+<script>
+// 'use strict';
+var cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+var W = 0, H = 0, DPR = Math.min(window.devicePixelRatio || 1, 2);
+function resize() { W = innerWidth; H = innerHeight; cv.width = W * DPR; cv.height = H * DPR; ctx.setTransform(DPR, 0, 0, DPR, 0, 0); }
+resize(); addEventListener('resize', resize);
+
+// ================= ПАРАМЕТРЫ ФИЗИКИ =================
+var G = 9.81;            // гравитация, м/с2
+var REST = 0.62;         // коэффициент восстановления (сколько скорости возвращает отскок)
+var ROLL_FR = 7;         // сопротивление качения, 1/с (мягкое сукно ракетки)
+var PUSH_K = 0.17;       // сила рывка: прибавка скорости за каждый м/с2 пика ускорения
+var PUSH_MIN = 4;        // порог рывка, м/с2 (мягкие дрожания руки не подбрасывают)
+var PUSH_MAX = 22;       // потолок пика рывка
+var MAX_LAUNCH = 3.3;    // потолок скорости подброса, м/с
+var SLIDE_K = 0.4;       // сдвиг мяча от бокового ускорения телефона при контакте
+var DEAD_TILT = 0.5;     // мертвая зона наклона, м/с2 (~3 градуса)
+var DEAD_V = 0.06;       // порог скорости покоя
+var PAD_W_M = 0.072;     // физическая ширина телефона, м (для метрического масштаба)
+var PULSE_MS = 140;      // окно памяти рывка
+
+// ================= СОСТОЯНИЕ =================
+var ball = { x: 0, y: 0, h: 0, vx: 0, vy: 0, vh: 0, rolling: true, gone: false };
+var score = 0, best = 0, state = 'menu'; // menu | play | over
+var shadowOn = true, mode = '?'; // gyro | mouse
+var pop = null;   // визуализация отскока {x,y,t,px,py}
+var ring = null;  // кольцо отскока
+var goneFx = null; // улёт {dirX,dirY,t}
+var padFlash = 0, gameOverAt = 0, startT = 0;
+
+try { best = parseInt(localStorage.getItem('gyro_bounce_best') || '0', 10) || 0; } catch (e) {}
+document.getElementById('best').textContent = best;
+
+function pxPerM() { return W / PAD_W_M; }
+function ballR() { return 0.115 * Math.min(W, H); } // радиус мяча на экране, px
+function ballR_m() { return ballR() / pxPerM(); }
+function halfW_m() { return W / (2 * pxPerM()); }
+function halfH_m() { return H / (2 * pxPerM()); }
+
+// ================= ДАТЧИКИ =================
+// Вектор гравитации в системе экрана: gx,gy — вдоль плоскости (катит мяч), gz — перпендикулярно (прижимает)
+var gv = { x: 0, y: 0, z: -G };
+var linAcc = { x: 0, y: 0, z: 0 }; // линейное ускорение телефона (сглаженное)
+var pulseBuf = []; // окно рывка [{t, up}]
+var lastMotion = 0, motionReady = false;
+
+function lowpass(dst, src, k) { dst.x += (src.x - dst.x) * k; dst.y += (src.y - dst.y) * k; dst.z += (src.z - dst.z) * k; }
+
+function onMotion(e) {
+  var a = e.accelerationIncludingGravity, l = e.acceleration;
+  if (!a || a.x === null || a.x === undefined) return;
+  motionReady = true; lastMotion = performance.now();
+  var raw = { x: -a.x, y: -a.y, z: -a.z }; // гравитация в системе телефона
+  // сглаживание наклона (медленная составляющая)
+  var prev = { x: gv.x, y: gv.y, z: gv.z };
+  lowpass(gv, raw, 0.22);
+  // линейное ускорение — отдельно сглаживаем для сдвига мяча
+  if (l && l.x !== null && l.x !== undefined) {
+    linAcc.x += (l.x - linAcc.x) * 0.25;
+    linAcc.y += (l.y - linAcc.y) * 0.25;
+    linAcc.z += (l.z - linAcc.z) * 0.25;
+  }
+  // «вверх мира» в системе телефона = направление анти-гравитации (нормированный aIG)
+  var ai = { x: a.x, y: a.y, z: a.z };
+  var m = Math.sqrt(ai.x * ai.x + ai.y * ai.y + ai.z * ai.z) || 1;
+  ai.x /= m; ai.y /= m; ai.z /= m;
+  // вертикальная компонента линейного ускорения (рывок вверх)
+  var up = 0;
+  if (l && l.x !== null && l.x !== undefined) up = l.x * ai.x + l.y * ai.y + l.z * ai.z;
+  var now = performance.now();
+  pulseBuf.push({ t: now, up: up });
+  while (pulseBuf.length && now - pulseBuf[0].t > PULSE_MS) pulseBuf.shift();
+}
+
+function pulsePeak() {
+  var best = 0;
+  for (var i = 0; i < pulseBuf.length; i++) if (pulseBuf[i].up > best) best = pulseBuf[i].up;
+  return best;
+}
+
+function initSensors(cb) {
+  if (typeof DeviceMotionEvent === 'undefined' && typeof DeviceOrientationEvent === 'undefined') { cb(false); return; }
+  var dme = window.DeviceMotionEvent;
+  if (dme && typeof dme.requestPermission === 'function') {
+    dme.requestPermission().then(function (r) {
+      if (r === 'granted' && window.DeviceOrientationEvent && typeof window.DeviceOrientationEvent.requestPermission === 'function') {
+        window.DeviceOrientationEvent.requestPermission().catch(function () {});
+      }
+      addEventListener('devicemotion', onMotion, false);
+      cb(true);
+    }).catch(function () { cb(false); });
+  } else {
+    addEventListener('devicemotion', onMotion, false);
+    cb(true);
+  }
+}
+
+// ================= ЗВУК И ВИБРО =================
+var audioCtx = null;
+function ensureAudio() {
+  if (!audioCtx) { var AC = window.AudioContext || window.webkitAudioContext; if (AC) audioCtx = new AC(); }
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+}
+function sndBounce(v) {
+  if (!audioCtx) return;
+  var t = audioCtx.currentTime, o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = 'triangle'; o.frequency.setValueAtTime(210, t); o.frequency.exponentialRampToValueAtTime(90, t + 0.07);
+  g.gain.setValueAtTime(Math.min(0.35, 0.08 + v * 0.09), t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+  o.connect(g); g.connect(audioCtx.destination); o.start(t); o.stop(t + 0.1);
+}
+function sndGone() {
+  if (!audioCtx) return;
+  var t = audioCtx.currentTime, o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = 'sawtooth'; o.frequency.setValueAtTime(420, t); o.frequency.exponentialRampToValueAtTime(70, t + 0.5);
+  g.gain.setValueAtTime(0.18, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+  o.connect(g); g.connect(audioCtx.destination); o.start(t); o.stop(t + 0.55);
+}
+function vib(ms) { if (navigator.vibrate) try { navigator.vibrate(ms); } catch (e) {} }
+
+// ================= ЛОГИКА ИГРЫ =================
+function updHUD() {
+  document.getElementById('score').textContent = score;
+  document.getElementById('best').textContent = best;
+}
+
+function inBounds(x, y) {
+  return Math.abs(x) <= halfW_m() && Math.abs(y) <= halfH_m();
+}
+
+function resetBall() {
+  ball.x = 0; ball.y = 0; ball.h = ballR_m();
+  ball.vx = 0; ball.vy = 0; ball.vh = 0;
+  ball.rolling = true; ball.gone = false;
+  pop = null; ring = null; goneFx = null;
+}
+
+function contactScore() {
+  score++;
+  if (score > best) { best = score; try { localStorage.setItem('gyro_bounce_best', String(best)); } catch (e) {} }
+  updHUD();
+}
+
+function applyPush() {
+  // рывок телефона вверх подбрасывает мяч, лежащий на ракетке
+  var pk = pulsePeak();
+  if (pk > PUSH_MIN) {
+    var imp = (pk - PUSH_MIN) * PUSH_K;
+    if (imp > MAX_LAUNCH) imp = MAX_LAUNCH;
+    ball.vh = imp; ball.h = ballR_m() + 0.002; ball.rolling = false;
+    pulseBuf.length = 0;
+    contactScore(); padFlash = 1;
+    spawnFx(ball.x, ball.y, 1);
+    sndBounce(imp * 0.8); vib(22);
+  }
+}
+
+function bounceAt() {
+  ball.h = ballR_m();
+  var vin = -ball.vh;
+  var pk = pulsePeak(); pulseBuf.length = 0;
+  var boost = 0;
+  if (pk > PUSH_MIN) boost = Math.min(MAX_LAUNCH, (pk - PUSH_MIN) * PUSH_K);
+  var out = vin * REST + boost;
+  if (boost > 0 || out >= 0.35) {
+    if (out > MAX_LAUNCH) out = MAX_LAUNCH;
+    ball.vh = out; ball.rolling = false; ball.h = ballR_m() + 0.002;
+  } else {
+    ball.vh = 0; ball.rolling = true;
+  }
+  // боковой рывок телефона в момент касания — точка отскока уезжает (можно «промазать»)
+  ball.vx = ball.vx * 0.92 - linAcc.x * SLIDE_K;
+  ball.vy = ball.vy * 0.92 - linAcc.y * SLIDE_K;
+  contactScore(); padFlash = 1;
+  spawnFx(ball.x, ball.y, vin);
+  sndBounce(vin); vib(20);
+}
+
+function loseBall() {
+  if (ball.gone) return;
+  ball.gone = true;
+  goneFx = { dx: ball.x, dy: ball.y, t: 0 };
+  sndGone(); vib([70, 50, 90]);
+  gameOverAt = performance.now() + 950;
+}
+
+function predictImpact() {
+  // прогноз точки касания: полёт под вектором гравитации в системе экрана
+  var a = gv.z, v0 = ball.vh, h0 = ball.h - ballR_m();
+  if (a >= -0.2) return null; // экран почти вертикален — мяч не упадёт на плоскость
+  var A = 0.5 * a, B = v0, C = h0;
+  var disc = B * B - 4 * A * C;
+  if (disc <= 0) return null;
+  var t = (-B - Math.sqrt(disc)) / (2 * A);
+  if (!(t > 0) || t > 3) return null;
+  return { x: ball.x + ball.vx * t, y: ball.y + ball.vy * t, t: t };
+}
+
+function physStep(dt) {
+  // актуальный вектор гравитации (режим датчиков или мыши)
+  if (mode === 'mouse') {
+    var tx = mouse.tx, ty = mouse.ty;
+    var tt = Math.sqrt(tx * tx + ty * ty);
+    if (tt > 1.2) { tx = tx / tt * 1.2; ty = ty / tt * 1.2; }
+    gv.x = tx * G; gv.y = ty * G;
+    var rest = 1 - tx * tx - ty * ty; if (rest < 0) rest = 0;
+    gv.z = -G * Math.sqrt(rest);
+  }
+  if (state !== 'play') return;
+
+  if (ball.gone) return;
+
+  if (!ball.rolling) {
+    ball.vh += gv.z * dt;
+    ball.vx += gv.x * dt;
+    ball.vy += gv.y * dt;
+    ball.h += ball.vh * dt;
+    ball.x += ball.vx * dt;
+    ball.y += ball.vy * dt;
+    if (ball.h <= ballR_m() && ball.vh < 0) {
+      if (inBounds(ball.x, ball.y)) bounceAt(); else loseBall();
+    }
+  } else {
+    applyPush();
+    ball.vx += gv.x * dt; ball.vy += gv.y * dt;
+    ball.vx -= linAcc.x * SLIDE_K * dt;
+    ball.vy -= linAcc.y * SLIDE_K * dt;
+    var gxy = Math.sqrt(gv.x * gv.x + gv.y * gv.y);
+    var sp = Math.sqrt(ball.vx * ball.vx + ball.vy * ball.vy);
+    if (gxy < DEAD_TILT && sp < DEAD_V) { ball.vx = 0; ball.vy = 0; }
+    var f = ROLL_FR * dt; if (f > 0.9) f = 0.9;
+    ball.vx -= ball.vx * f; ball.vy -= ball.vy * f;
+    ball.x += ball.vx * dt; ball.y += ball.vy * dt;
+    if (!inBounds(ball.x, ball.y)) loseBall();
+  }
+}
+
+// ================= РЕЖИМ МЫШИ / ПАЛЬЦА (резерв) =================
+var mouse = { tx: 0, ty: 0 };
+var tapStart = null;
+function doPush() {
+  var now = performance.now();
+  pulseBuf.push({ t: now, up: 17 });
+  if (pulseBuf.length > 6) pulseBuf.shift();
+}
+addEventListener('mousemove', function (e) {
+  mouse.tx = (e.clientX / W - 0.5) * 2 * 0.42;
+  mouse.ty = (e.clientY / H - 0.5) * 2 * 0.42;
+});
+addEventListener('mousedown', function () { ensureAudio(); doPush(); });
+addEventListener('keydown', function (e) {
+  if (e.code === 'ArrowLeft') mouse.tx = -0.42;
+  if (e.code === 'ArrowRight') mouse.tx = 0.42;
+  if (e.code === 'ArrowUp') mouse.ty = -0.42;
+  if (e.code === 'ArrowDown') mouse.ty = 0.42;
+  if (e.code === 'Space' || e.code === 'Enter') { ensureAudio(); doPush(); }
+  if (e.code === 'KeyR' && state === 'over') startGame();
+});
+addEventListener('keyup', function (e) {
+  if (e.code === 'ArrowLeft' && mouse.tx < 0) mouse.tx = 0;
+  if (e.code === 'ArrowRight' && mouse.tx > 0) mouse.tx = 0;
+  if (e.code === 'ArrowUp' && mouse.ty < 0) mouse.ty = 0;
+  if (e.code === 'ArrowDown' && mouse.ty > 0) mouse.ty = 0;
+});
+cv.addEventListener('touchstart', function (e) {
+  ensureAudio();
+  var t = e.touches[0];
+  tapStart = { x: t.clientX, y: t.clientY, t: performance.now() };
+  if (mode !== 'gyro') {
+    mouse.tx = (t.clientX / W - 0.5) * 2 * 0.42;
+    mouse.ty = (t.clientY / H - 0.5) * 2 * 0.42;
+  }
+  e.preventDefault();
+}, { passive: false });
+cv.addEventListener('touchmove', function (e) {
+  var t = e.touches[0];
+  if (mode !== 'gyro') {
+    mouse.tx = (t.clientX / W - 0.5) * 2 * 0.42;
+    mouse.ty = (t.clientY / H - 0.5) * 2 * 0.42;
+  }
+  e.preventDefault();
+}, { passive: false });
+cv.addEventListener('touchend', function (e) {
+  if (tapStart && mode !== 'gyro') {
+    var dt = performance.now() - tapStart.t;
+    if (dt < 200) doPush();
+  }
+  tapStart = null;
+  e.preventDefault();
+}, { passive: false });
+
+// ================= СТАРТ =================
+function startGame() {
+  score = 0; updHUD(); resetBall();
+  document.getElementById('start').style.display = 'none';
+  document.getElementById('over').style.display = 'none';
+  state = 'play'; startT = performance.now();
+}
+
+document.getElementById('startBtn').addEventListener('click', function () {
+  ensureAudio();
+  initSensors(function (ok) {
+    if (!ok) document.getElementById('sensorWarn').style.display = 'block';
+    startGame();
+  });
+});
+document.getElementById('againBtn').addEventListener('click', startGame);
+document.getElementById('toggleShadow').addEventListener('click', function () {
+  shadowOn = !shadowOn;
+  this.textContent = shadowOn ? 'Подсказка падения: вкл' : 'Подсказка падения: выкл';
+});
+
+// ================= РЕНДЕР =================
+function spawnFx(x, y, strength) {
+  pop = { x: x, y: y, t0: performance.now(), s: Math.max(0.3, Math.min(1, strength / 2.6)) };
+}
+
+function showOver() {
+  state = 'over';
+  document.getElementById('overScore').textContent = score;
+  document.getElementById('overRec').textContent = 'рекорд: ' + best;
+  document.getElementById('overTitle').textContent = 'Улетел!';
+  document.getElementById('over').style.display = 'flex';
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawBall(cx, cy, R, alpha, squash) {
+  var g = ctx.createRadialGradient(cx - R * 0.35, cy - R * 0.42, R * 0.08, cx, cy, R);
+  g.addColorStop(0, '#ffe9b0');
+  g.addColorStop(0.3, '#f6b23e');
+  g.addColorStop(0.75, '#c26a14');
+  g.addColorStop(1, '#6e3808');
+  ctx.globalAlpha = alpha;
+  ctx.beginPath(); ctx.arc(cx, cy, R * (1 - squash * 0.12), 0, 6.2832); ctx.fillStyle = g; ctx.fill();
+  ctx.beginPath(); ctx.arc(cx - R * 0.32, cy - R * 0.38, R * 0.2, 0, 6.2832);
+  ctx.fillStyle = 'rgba(255,255,255,.8)'; ctx.fill();
+  ctx.globalAlpha = 1;
+}
+
+function drawShadow(cx, cy, R, alpha) {
+  ctx.globalAlpha = alpha;
+  ctx.beginPath(); ctx.ellipse(cx, cy + R * 0.9, R * 0.9, R * 0.32, 0, 0, 6.2832);
+  ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.fill();
+  ctx.globalAlpha = 1;
+}
+
+function draw(now) {
+  var ppm = pxPerM(), R = ballR();
+  var bg = ctx.createRadialGradient(W / 2, H * 0.4, 20, W / 2, H * 0.4, Math.max(W, H) * 0.8);
+  bg.addColorStop(0, '#1b242f'); bg.addColorStop(1, '#0c1014');
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+
+  // рамка-платформа
+  var mx = 8, my = 8, rr = 22;
+  var flash = padFlash > 0 ? padFlash : 0;
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = flash > 0 ? 'rgba(255,214,110,' + (0.35 + flash * 0.65).toFixed(3) + ')' : 'rgba(255,255,255,.14)';
+  roundRect(mx, my, W - mx * 2, H - my * 2, rr); ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,.05)';
+  roundRect(mx + 5, my + 5, W - mx * 2 - 10, H - my * 2 - 10, rr - 4); ctx.stroke();
+
+  var bx = W / 2 + ball.x * ppm, by = H / 2 + ball.y * ppm;
+
+  // тень-подсказка (прогноз точки касания)
+  if (shadowOn && state === 'play' && !ball.rolling && !ball.gone) {
+    var p = predictImpact();
+    if (p) {
+      var px = W / 2 + p.x * ppm, py = H / 2 + p.y * ppm;
+      var inside = inBounds(p.x, p.y);
+      if (inside) {
+        ctx.globalAlpha = 0.16 + 0.3 * (1 - Math.min(1, p.t / 1.6));
+        ctx.beginPath(); ctx.ellipse(px, py, R * 0.55, R * 0.28, 0, 0, 6.2832);
+        ctx.fillStyle = '#ffd66e'; ctx.fill(); ctx.globalAlpha = 1;
+      } else {
+        var cxs = Math.max(mx + 14, Math.min(W - mx - 14, px));
+        var cys = Math.max(my + 14, Math.min(H - my - 14, py));
+        ctx.globalAlpha = 0.85;
+        ctx.beginPath(); ctx.arc(cxs, cys, 7, 0, 6.2832); ctx.fillStyle = '#ff5a46'; ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  // улёт мяча
+  if (ball.gone && goneFx) {
+    var k = Math.min(1, goneFx.t / 0.9);
+    var gx = W / 2 + goneFx.dx * ppm, gy = H / 2 + goneFx.dy * ppm;
+    var dirx = goneFx.dx, diry = goneFx.dy;
+    var dl = Math.sqrt(dirx * dirx + diry * diry) || 1; dirx /= dl; diry /= dl;
+    drawBall(gx + dirx * k * 260, gy + diry * k * 260, R * (1 - k * 0.4), 0.9 - k * 0.9, 0);
+    ctx.globalAlpha = 0.9 - k * 0.9;
+    ctx.font = '600 15px -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = '#ff8a7a'; ctx.textAlign = 'center';
+    ctx.fillText('улетел…', gx + dirx * 90, gy + diry * 90 - 14);
+    ctx.globalAlpha = 1;
+    goneFx.t += lastDt;
+  }
+
+  // мяч на платформе (качание) — объёмный, видимый
+  if (!ball.gone && ball.rolling) {
+    drawShadow(bx, by, R, 0.35);
+    drawBall(bx, by, R, 1, 0);
+  }
+
+  // вспышка касания при отскоке
+  if (pop) {
+    var age = (now - pop.t0) / 380;
+    if (age > 1) pop = null;
+    else {
+      var fx = W / 2 + pop.x * ppm, fy = H / 2 + pop.y * ppm;
+      var sc = 1.18 - age * 0.45;
+      drawBall(fx, fy - age * 26, R * sc, 1 - age * age, 0);
+      if (ring) {
+        var ra = (now - ring.t0) / 300;
+        if (ra > 1) ring = null;
+        else {
+          ctx.globalAlpha = 0.7 * (1 - ra);
+          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = '#ffd66e';
+          ctx.beginPath(); ctx.arc(fx, fy, R * (1.1 + ra * 1.4), 0, 6.2832); ctx.stroke();
+          ctx.globalAlpha = 1;
+        }
+      }
+    }
+  }
+
+  // пузырь-уровень (индикатор наклона)
+  var bcx = W / 2, bcy = H - 46 - 14, br = 30;
+  ctx.globalAlpha = 0.55;
+  ctx.beginPath(); ctx.arc(bcx, bcy, br, 0, 6.2832);
+  ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,.25)'; ctx.lineWidth = 1.5; ctx.stroke();
+  var nx = gv.x / G * br * 0.62, ny = gv.y / G * br * 0.62;
+  var danger = Math.sqrt(gv.x * gv.x + gv.y * gv.y) > 0.5 * G;
+  ctx.beginPath(); ctx.arc(bcx + nx, bcy + ny, 8, 0, 6.2832);
+  ctx.fillStyle = danger ? '#ff5a46' : '#8fd4a8'; ctx.fill();
+  ctx.globalAlpha = 1;
+
+  // вспышка рамки затухает
+  if (padFlash > 0) padFlash -= lastDt * 3.2;
+}
+
+// ================= ЦИКЛ =================
+var lastT = performance.now(), lastDt = 0.016;
+resetBall();
+function loop() {
+  var now = performance.now();
+  var dt = (now - lastT) / 1000; lastT = now;
+  if (dt > 0.05) dt = 0.05;
+  if (dt <= 0) dt = 0.016;
+  lastDt = dt;
+  var gyroActive = motionReady && (now - lastMotion) < 1200;
+  var newMode = gyroActive ? 'gyro' : 'mouse';
+  if (newMode !== mode) {
+    mode = newMode;
+    if (mode === 'gyro') document.getElementById('sensorWarn').style.display = 'none';
+  }
+  physStep(dt);
+  if (state === 'play' && ball.gone && gameOverAt && now >= gameOverAt) { gameOverAt = 0; showOver(); }
+  draw(now);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
