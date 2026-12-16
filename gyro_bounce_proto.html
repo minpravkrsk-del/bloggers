@@ -37,7 +37,7 @@
 <body>
 <canvas id="cv"></canvas>
 <div class="hud">
-  <div><div class="num" id="score">0</div><div class="lbl">набивания</div></div>
+  <div><div class="num" id="score">0</div><div class="lbl">набивания</div><div class="lbl" id="modeBadge" style="opacity:.8">—</div></div>
   <div class="right"><div class="num" id="best">0</div><div class="lbl">рекорд</div></div>
 </div>
 <button id="toggleShadow">Подсказка падения: вкл</button>
@@ -74,16 +74,18 @@ var PUSH_K = 0.17;       // сила рывка: прибавка скорост
 var PUSH_MIN = 4;        // порог рывка, м/с2 (мягкие дрожания руки не подбрасывают)
 var PUSH_MAX = 22;       // потолок пика рывка
 var MAX_LAUNCH = 3.3;    // потолок скорости подброса, м/с
-var SLIDE_K = 0.4;       // сдвиг мяча от бокового ускорения телефона при контакте
+var SLIDE_K = 0;         // (устарел: боковой сдвиг от рывка убран — он порождал улёты)
 var DEAD_TILT = 0.5;     // мертвая зона наклона, м/с2 (~3 градуса)
 var DEAD_V = 0.06;       // порог скорости покоя
+var ROLL_VMAX = 1.2;     // предел скорости качения, м/с
+var FORGIVE_M = 0.02;    // прощение края в полёте, м (борт)
 var PAD_W_M = 0.072;     // физическая ширина телефона, м (для метрического масштаба)
 var PULSE_MS = 140;      // окно памяти рывка
 
 // ================= СОСТОЯНИЕ =================
 var ball = { x: 0, y: 0, h: 0, vx: 0, vy: 0, vh: 0, rolling: true, gone: false };
 var score = 0, best = 0, state = 'menu'; // menu | play | over
-var shadowOn = true, mode = '?'; // gyro | mouse
+var shadowOn = true, mode = '?', diag = false; // gyro | mouse
 var pop = null;   // визуализация отскока {x,y,t,px,py}
 var ring = null;  // кольцо отскока
 var goneFx = null; // улёт {dirX,dirY,t}
@@ -99,35 +101,51 @@ function halfW_m() { return W / (2 * pxPerM()); }
 function halfH_m() { return H / (2 * pxPerM()); }
 
 // ================= ДАТЧИКИ =================
-// Вектор гравитации в системе экрана: gx,gy — вдоль плоскости (катит мяч), gz — перпендикулярно (прижимает)
+// Вертикаль мира в системе экрана: gv.x/gv.y — вдоль плоскости (катят мяч), gv.z — перпендикулярно (прижимает)
+// Наклон берём из deviceorientation (β/γ) — он стабилен при рывках.
+// devicemotion используем только для детекции рывка (пик вертикального ускорения).
+// Резерв: если deviceorientation не отвечает, вертикаль оцениваем адаптивным
+// фильтром accelerationIncludingGravity (модуль близок к 9.81 — телефон спокоен).
 var gv = { x: 0, y: 0, z: -G };
-var linAcc = { x: 0, y: 0, z: 0 }; // линейное ускорение телефона (сглаженное)
+var gvA = { x: 0, y: 0, z: -G }; // резервная оценка из devicemotion
+var ori = { b: 0, g: 0, ready: false, last: 0 };
 var pulseBuf = []; // окно рывка [{t, up}]
 var lastMotion = 0, motionReady = false;
 
 function lowpass(dst, src, k) { dst.x += (src.x - dst.x) * k; dst.y += (src.y - dst.y) * k; dst.z += (src.z - dst.z) * k; }
 
+function onOrientation(e) {
+  if (e.beta === null || e.gamma === null || e.beta === undefined) return;
+  ori.ready = true; ori.last = performance.now();
+  ori.b += (e.beta - ori.b) * 0.2;
+  ori.g += (e.gamma - ori.g) * 0.2;
+}
+
+function updateGvFromAngles() {
+  var sb = Math.sin(ori.b * Math.PI / 180);
+  var sg = Math.sin(ori.g * Math.PI / 180);
+  var zz = 1 - sb * sb - sg * sg; if (zz < 0) zz = 0;
+  gv.x = G * sg;
+  gv.y = G * sb;
+  gv.z = -G * Math.sqrt(zz);
+}
+
 function onMotion(e) {
   var a = e.accelerationIncludingGravity, l = e.acceleration;
   if (!a || a.x === null || a.x === undefined) return;
   motionReady = true; lastMotion = performance.now();
-  var raw = { x: -a.x, y: -a.y, z: -a.z }; // гравитация в системе телефона
-  // сглаживание наклона (медленная составляющая)
-  var prev = { x: gv.x, y: gv.y, z: gv.z };
-  lowpass(gv, raw, 0.22);
-  // линейное ускорение — отдельно сглаживаем для сдвига мяча
-  if (l && l.x !== null && l.x !== undefined) {
-    linAcc.x += (l.x - linAcc.x) * 0.25;
-    linAcc.y += (l.y - linAcc.y) * 0.25;
-    linAcc.z += (l.z - linAcc.z) * 0.25;
-  }
-  // «вверх мира» в системе телефона = направление анти-гравитации (нормированный aIG)
-  var ai = { x: a.x, y: a.y, z: a.z };
-  var m = Math.sqrt(ai.x * ai.x + ai.y * ai.y + ai.z * ai.z) || 1;
-  ai.x /= m; ai.y /= m; ai.z /= m;
-  // вертикальная компонента линейного ускорения (рывок вверх)
-  var up = 0;
-  if (l && l.x !== null && l.x !== undefined) up = l.x * ai.x + l.y * ai.y + l.z * ai.z;
+  var raw = { x: -a.x, y: -a.y, z: -a.z }; // гравитация в системе телефона (искажена при рывке)
+  var mag = Math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+  var dev = Math.abs(mag - G);
+  var k = dev > 2 ? 0.008 : (dev > 0.6 ? 0.05 : 0.22); // адаптивная скорость фильтра
+  lowpass(gvA, raw, k);
+  // «вверх мира» в системе экрана = −normalize(gv)
+  var ux = -gv.x / G, uy = -gv.y / G, uz = -gv.z / G;
+  // линейное ускорение телефона в системе экрана (ось Y устройства смотрит вверх экрана)
+  var ax = (l && l.x !== null && l.x !== undefined) ? l.x : 0;
+  var ay = (l && l.y !== null && l.y !== undefined) ? -l.y : 0;
+  var az = (l && l.z !== null && l.z !== undefined) ? l.z : 0;
+  var up = ax * ux + ay * uy + az * uz;
   var now = performance.now();
   pulseBuf.push({ t: now, up: up });
   while (pulseBuf.length && now - pulseBuf[0].t > PULSE_MS) pulseBuf.shift();
@@ -137,6 +155,21 @@ function pulsePeak() {
   var best = 0;
   for (var i = 0; i < pulseBuf.length; i++) if (pulseBuf[i].up > best) best = pulseBuf[i].up;
   return best;
+}
+
+var lastPk = 0; // последний применённый пик рывка — для диагностики
+
+function edgeState(x, y) {
+  var fx = Math.abs(x) - halfW_m(), fy = Math.abs(y) - halfH_m();
+  if (fx <= 0 && fy <= 0) return 0;
+  if (Math.max(fx, fy) <= FORGIVE_M) return 1;
+  return 2;
+}
+
+function bounceWall() {
+  var hw = halfW_m(), hh = halfH_m();
+  if (Math.abs(ball.x) > hw) { ball.x = ball.x > 0 ? hw : -hw; ball.vx = -ball.vx * 0.55; }
+  if (Math.abs(ball.y) > hh) { ball.y = ball.y > 0 ? hh : -hh; ball.vy = -ball.vy * 0.55; }
 }
 
 function initSensors(cb) {
@@ -209,6 +242,7 @@ function applyPush() {
     if (imp > MAX_LAUNCH) imp = MAX_LAUNCH;
     ball.vh = imp; ball.h = ballR_m() + 0.002; ball.rolling = false;
     pulseBuf.length = 0;
+    lastPk = pk;
     contactScore(); padFlash = 1;
     spawnFx(ball.x, ball.y, 1);
     sndBounce(imp * 0.8); vib(22);
@@ -220,7 +254,10 @@ function bounceAt() {
   var vin = -ball.vh;
   var pk = pulsePeak(); pulseBuf.length = 0;
   var boost = 0;
-  if (pk > PUSH_MIN) boost = Math.min(MAX_LAUNCH, (pk - PUSH_MIN) * PUSH_K);
+  if (pk > PUSH_MIN) {
+    boost = Math.min(MAX_LAUNCH, (pk - PUSH_MIN) * PUSH_K);
+    lastPk = pk;
+  }
   var out = vin * REST + boost;
   if (boost > 0 || out >= 0.35) {
     if (out > MAX_LAUNCH) out = MAX_LAUNCH;
@@ -228,9 +265,9 @@ function bounceAt() {
   } else {
     ball.vh = 0; ball.rolling = true;
   }
-  // боковой рывок телефона в момент касания — точка отскока уезжает (можно «промазать»)
-  ball.vx = ball.vx * 0.92 - linAcc.x * SLIDE_K;
-  ball.vy = ball.vy * 0.92 - linAcc.y * SLIDE_K;
+  // боковой рывок телефона не влияет на мяч (упрощение: иначе дрожь руки
+  // при каждом рывке уносила мяч за экран). Мяч двигает только наклон.
+  ball.vx = ball.vx * 0.92; ball.vy = ball.vy * 0.92;
   contactScore(); padFlash = 1;
   spawnFx(ball.x, ball.y, vin);
   sndBounce(vin); vib(20);
@@ -258,6 +295,10 @@ function predictImpact() {
 
 function physStep(dt) {
   // актуальный вектор гравитации (режим датчиков или мыши)
+  if (mode === 'gyro') {
+    if (ori.ready && (performance.now() - ori.last) < 1200) updateGvFromAngles();
+    else { gv.x = gvA.x; gv.y = gvA.y; gv.z = gvA.z; }
+  }
   if (mode === 'mouse') {
     var tx = mouse.tx, ty = mouse.ty;
     var tt = Math.sqrt(tx * tx + ty * ty);
@@ -278,18 +319,21 @@ function physStep(dt) {
     ball.x += ball.vx * dt;
     ball.y += ball.vy * dt;
     if (ball.h <= ballR_m() && ball.vh < 0) {
-      if (inBounds(ball.x, ball.y)) bounceAt(); else loseBall();
+      var es = edgeState(ball.x, ball.y);
+      if (es === 0) bounceAt();
+      else if (es === 1) { bounceWall(); bounceAt(); }
+      else loseBall();
     }
   } else {
     applyPush();
     ball.vx += gv.x * dt; ball.vy += gv.y * dt;
-    ball.vx -= linAcc.x * SLIDE_K * dt;
-    ball.vy -= linAcc.y * SLIDE_K * dt;
     var gxy = Math.sqrt(gv.x * gv.x + gv.y * gv.y);
     var sp = Math.sqrt(ball.vx * ball.vx + ball.vy * ball.vy);
     if (gxy < DEAD_TILT && sp < DEAD_V) { ball.vx = 0; ball.vy = 0; }
     var f = ROLL_FR * dt; if (f > 0.9) f = 0.9;
     ball.vx -= ball.vx * f; ball.vy -= ball.vy * f;
+    if (ball.vx > ROLL_VMAX) ball.vx = ROLL_VMAX; if (ball.vx < -ROLL_VMAX) ball.vx = -ROLL_VMAX;
+    if (ball.vy > ROLL_VMAX) ball.vy = ROLL_VMAX; if (ball.vy < -ROLL_VMAX) ball.vy = -ROLL_VMAX;
     ball.x += ball.vx * dt; ball.y += ball.vy * dt;
     if (!inBounds(ball.x, ball.y)) loseBall();
   }
@@ -307,7 +351,11 @@ addEventListener('mousemove', function (e) {
   mouse.tx = (e.clientX / W - 0.5) * 2 * 0.42;
   mouse.ty = (e.clientY / H - 0.5) * 2 * 0.42;
 });
-addEventListener('mousedown', function () { ensureAudio(); doPush(); });
+addEventListener('mousedown', function (e) {
+  ensureAudio();
+  if (Math.abs(e.clientX - W / 2) < 60 && Math.abs(e.clientY - (H - 60)) < 60) { diag = !diag; return; }
+  doPush();
+});
 addEventListener('keydown', function (e) {
   if (e.code === 'ArrowLeft') mouse.tx = -0.42;
   if (e.code === 'ArrowRight') mouse.tx = 0.42;
@@ -325,6 +373,7 @@ addEventListener('keyup', function (e) {
 cv.addEventListener('touchstart', function (e) {
   ensureAudio();
   var t = e.touches[0];
+  if (Math.abs(t.clientX - W / 2) < 60 && Math.abs(t.clientY - (H - 60)) < 60) { diag = !diag; e.preventDefault(); return; }
   tapStart = { x: t.clientX, y: t.clientY, t: performance.now() };
   if (mode !== 'gyro') {
     mouse.tx = (t.clientX / W - 0.5) * 2 * 0.42;
@@ -493,6 +542,24 @@ function draw(now) {
     }
   }
 
+  // панель диагностики (тап по пузырю-уровню внизу)
+  if (diag && state !== 'menu') {
+    ctx.globalAlpha = 0.85;
+    var py0 = 92, lx = 12;
+    ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(lx, py0, 248, 130);
+    ctx.font = '11px monospace'; ctx.fillStyle = '#9fe3b3'; ctx.textAlign = 'left';
+    var dgr = Math.asin(Math.min(1, Math.sqrt(gv.x * gv.x + gv.y * gv.y) / G)) * 57.3;
+    ctx.fillText('режим: ' + (mode === 'gyro' ? 'ДАТЧИК' : 'РЕЗЕРВ (мышь/палец)') + (ori.ready ? ' (углы)' : ' (aIG)'), lx + 10, py0 + 17);
+    ctx.fillText('β: ' + ori.b.toFixed(1) + '°  γ: ' + ori.g.toFixed(1) + '°', lx + 10, py0 + 34);
+    ctx.fillText('g: ' + gv.x.toFixed(2) + ' / ' + gv.y.toFixed(2) + ' / ' + gv.z.toFixed(2), lx + 10, py0 + 51);
+    ctx.fillText('x: ' + (ball.x * 100).toFixed(1) + 'см y: ' + (ball.y * 100).toFixed(1) + 'см h: ' + (ball.h * 100).toFixed(0) + 'см', lx + 10, py0 + 68);
+    ctx.fillText('vx: ' + ball.vx.toFixed(2) + ' vy: ' + ball.vy.toFixed(2) + ' h_v: ' + ball.vh.toFixed(2), lx + 10, py0 + 85);
+    ctx.fillText('рывок: ' + lastPk.toFixed(1) + '  наклон: ' + dgr.toFixed(1) + '°', lx + 10, py0 + 102);
+    ctx.font = '10px monospace'; ctx.fillStyle = 'rgba(255,255,255,.4)';
+    ctx.fillText('тап по пузырю — скрыть', lx + 10, py0 + 121);
+    ctx.globalAlpha = 1;
+  }
+
   // пузырь-уровень (индикатор наклона)
   var bcx = W / 2, bcy = H - 46 - 14, br = 30;
   ctx.globalAlpha = 0.55;
@@ -523,6 +590,8 @@ function loop() {
   if (newMode !== mode) {
     mode = newMode;
     if (mode === 'gyro') document.getElementById('sensorWarn').style.display = 'none';
+    var mb = document.getElementById('modeBadge');
+    if (mb) mb.textContent = (mode === 'gyro') ? 'датчик вкл' : 'датчика нет';
   }
   physStep(dt);
   if (state === 'play' && ball.gone && gameOverAt && now >= gameOverAt) { gameOverAt = 0; showOver(); }
