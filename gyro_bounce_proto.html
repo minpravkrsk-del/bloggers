@@ -74,16 +74,21 @@ var PUSH_K = 0.17;       // сила рывка: прибавка скорост
 var PUSH_MIN = 4;        // порог рывка, м/с2 (мягкие дрожания руки не подбрасывают)
 var PUSH_MAX = 22;       // потолок пика рывка
 var MAX_LAUNCH = 3.3;    // потолок скорости подброса, м/с
-var SLIDE_K = 0;         // (устарел: боковой сдвиг от рывка убран — он порождал улёты)
+var PUSH_K = 0.03;       // сила рывка: подскок ~2 см при типичном толчке
+var PUSH_MIN = 4;        // порог рывка, м/с2 (мягкие дрожания руки не подбрасывают)
+var PUSH_MAX = 22;       // потолок пика рывка
+var MAX_LAUNCH = 0.7;    // потолок скорости подброса, м/с (~2.5 см высоты)
+var ROLL_FR = 7;         // сопротивление качения, 1/с (мягкое сукно ракетки)
+var ROLL_VMAX = 0.35;    // предел скорости качения, м/с     // предел скорости качения, м/с
+var MOUSE_TILT = 0.3;    // амплитуда наклона в резервном режиме мыши/пальца
 var DEAD_TILT = 0.5;     // мертвая зона наклона, м/с2 (~3 градуса)
 var DEAD_V = 0.06;       // порог скорости покоя
-var ROLL_VMAX = 1.2;     // предел скорости качения, м/с
 var FORGIVE_M = 0.02;    // прощение края в полёте, м (борт)
 var PAD_W_M = 0.072;     // физическая ширина телефона, м (для метрического масштаба)
 var PULSE_MS = 140;      // окно памяти рывка
 
 // ================= СОСТОЯНИЕ =================
-var ball = { x: 0, y: 0, h: 0, vx: 0, vy: 0, vh: 0, rolling: true, gone: false };
+var ball = { x: 0, y: 0, h: 0, vx: 0, vy: 0, vh: 0, rolling: true, gone: false, cx: 0, cy: 0, tF: 0 };
 var score = 0, best = 0, state = 'menu'; // menu | play | over
 var shadowOn = true, mode = '?', diag = false; // gyro | mouse
 var pop = null;   // визуализация отскока {x,y,t,px,py}
@@ -95,7 +100,7 @@ try { best = parseInt(localStorage.getItem('gyro_bounce_best') || '0', 10) || 0;
 document.getElementById('best').textContent = best;
 
 function pxPerM() { return W / PAD_W_M; }
-function ballR() { return 0.115 * Math.min(W, H); } // радиус мяча на экране, px
+function ballR() { return 0.07 * Math.min(W, H); } // радиус мяча на экране, px
 function ballR_m() { return ballR() / pxPerM(); }
 function halfW_m() { return W / (2 * pxPerM()); }
 function halfH_m() { return H / (2 * pxPerM()); }
@@ -152,12 +157,13 @@ function onMotion(e) {
 }
 
 function pulsePeak() {
-  var best = 0;
-  for (var i = 0; i < pulseBuf.length; i++) if (pulseBuf[i].up > best) best = pulseBuf[i].up;
-  return best;
+  var best = 0, tBest = 0;
+  for (var i = 0; i < pulseBuf.length; i++) if (pulseBuf[i].up > best) { best = pulseBuf[i].up; tBest = pulseBuf[i].t; }
+  return { pk: best, t: tBest };
 }
 
 var lastPk = 0; // последний применённый пик рывка — для диагностики
+var lastKick = -1e9; // время последнего засчитанного рывка (один рывок = одно набивание)
 
 function edgeState(x, y) {
   var fx = Math.abs(x) - halfW_m(), fy = Math.abs(y) - halfH_m();
@@ -225,6 +231,7 @@ function resetBall() {
   ball.x = 0; ball.y = 0; ball.h = ballR_m();
   ball.vx = 0; ball.vy = 0; ball.vh = 0;
   ball.rolling = true; ball.gone = false;
+  ball.cx = 0; ball.cy = 0; ball.tF = 0;
   pop = null; ring = null; goneFx = null;
 }
 
@@ -235,14 +242,18 @@ function contactScore() {
 }
 
 function applyPush() {
-  // рывок телефона вверх подбрасывает мяч, лежащий на ракетке
-  var pk = pulsePeak();
-  if (pk > PUSH_MIN) {
-    var imp = (pk - PUSH_MIN) * PUSH_K;
+  // рывок телефона вверх подбрасывает мяч, лежащий на ракетке.
+  // Точка подброса «прибивается» к стеклу — мяч летит вертикально вверх МИРА,
+  // а на экране смещается только на высоту × наклон (дрожь руки не уносит).
+  var pp = pulsePeak();
+  if (pp.pk > PUSH_MIN && pp.t - lastKick > 80) {
+    var imp = (pp.pk - PUSH_MIN) * PUSH_K;
     if (imp > MAX_LAUNCH) imp = MAX_LAUNCH;
     ball.vh = imp; ball.h = ballR_m() + 0.002; ball.rolling = false;
+    ball.cx = ball.x; ball.cy = ball.y; ball.tF = 0;
     pulseBuf.length = 0;
-    lastPk = pk;
+    lastKick = pp.t;
+    lastPk = pp.pk;
     contactScore(); padFlash = 1;
     spawnFx(ball.x, ball.y, 1);
     sndBounce(imp * 0.8); vib(22);
@@ -252,25 +263,31 @@ function applyPush() {
 function bounceAt() {
   ball.h = ballR_m();
   var vin = -ball.vh;
-  var pk = pulsePeak(); pulseBuf.length = 0;
+  var pp = pulsePeak(); pulseBuf.length = 0;
   var boost = 0;
-  if (pk > PUSH_MIN) {
-    boost = Math.min(MAX_LAUNCH, (pk - PUSH_MIN) * PUSH_K);
-    lastPk = pk;
+  if (pp.pk > PUSH_MIN && pp.t - lastKick > 80) {
+    boost = Math.min(MAX_LAUNCH, (pp.pk - PUSH_MIN) * PUSH_K);
+    lastKick = pp.t;
+    lastPk = pp.pk;
   }
   var out = vin * REST + boost;
-  if (boost > 0 || out >= 0.35) {
+  if (boost > 0 || out >= 0.12) {
     if (out > MAX_LAUNCH) out = MAX_LAUNCH;
     ball.vh = out; ball.rolling = false; ball.h = ballR_m() + 0.002;
+    ball.cx = ball.x; ball.cy = ball.y; ball.tF = 0;
   } else {
-    ball.vh = 0; ball.rolling = true;
+    ball.vh = 0; ball.rolling = true; ball.cx = ball.x; ball.cy = ball.y;
   }
-  // боковой рывок телефона не влияет на мяч (упрощение: иначе дрожь руки
-  // при каждом рывке уносила мяч за экран). Мяч двигает только наклон.
-  ball.vx = ball.vx * 0.92; ball.vy = ball.vy * 0.92;
-  contactScore(); padFlash = 1;
-  spawnFx(ball.x, ball.y, vin);
-  sndBounce(vin); vib(20);
+  // горизонтальная скорость сохраняется (мяч продолжает лететь в мире вбок),
+  // но гасится стеклом — иначе катящийся мяч улетал бы дальше по инерции
+  ball.vx = ball.vx * 0.8; ball.vy = ball.vy * 0.8;
+  if (boost > 0) {
+    contactScore(); padFlash = 1;
+    spawnFx(ball.x, ball.y, vin);
+    sndBounce(vin); vib(20);
+  } else if (vin > 0.35) {
+    sndBounce(vin * 0.5);
+  }
 }
 
 function loseBall() {
@@ -282,18 +299,25 @@ function loseBall() {
 }
 
 function predictImpact() {
-  // прогноз точки касания: полёт под вектором гравитации в системе экрана
-  var a = gv.z, v0 = ball.vh, h0 = ball.h - ballR_m();
-  if (a >= -0.2) return null; // экран почти вертикален — мяч не упадёт на плоскость
-  var A = 0.5 * a, B = v0, C = h0;
-  var disc = B * B - 4 * A * C;
+  // прогноз точки касания по мировой модели:
+  // вертикальное движение — всегда мировая гравитация;
+  // горизонталь = точка подброса + смещение от наклона (высота × наклон) + боковая скорость × время
+  var h0 = ball.h - ballR_m();
+  var disc = ball.vh * ball.vh + 2 * G * h0;
   if (disc <= 0) return null;
-  var t = (-B - Math.sqrt(disc)) / (2 * A);
+  var t = (-ball.vh + Math.sqrt(disc)) / G;
   if (!(t > 0) || t > 3) return null;
-  return { x: ball.x + ball.vx * t, y: ball.y + ball.vy * t, t: t };
+  return {
+    x: ball.cx + ball.h * (gv.x / G) + ball.vx * t,
+    y: ball.cy + ball.h * (gv.y / G) + ball.vy * t,
+    t: t
+  };
 }
 
 function physStep(dt) {
+  // чистка устаревших сэмплов рывка (иначе старый клик/толчок «доигрывается» после паузы)
+  var nowMs = performance.now();
+  while (pulseBuf.length && nowMs - pulseBuf[0].t > PULSE_MS) pulseBuf.shift();
   // актуальный вектор гравитации (режим датчиков или мыши)
   if (mode === 'gyro') {
     if (ori.ready && (performance.now() - ori.last) < 1200) updateGvFromAngles();
@@ -312,12 +336,14 @@ function physStep(dt) {
   if (ball.gone) return;
 
   if (!ball.rolling) {
-    ball.vh += gv.z * dt;
-    ball.vx += gv.x * dt;
-    ball.vy += gv.y * dt;
+    // МИРОВАЯ модель полёта: гравитация действует только по вертикали мира,
+    // поэтому качания и наклоны руки не накапливают боковой дрейф.
+    ball.vh -= G * dt;
+    ball.tF += dt;
+    ball.vx *= (1 - 0.3 * dt); ball.vy *= (1 - 0.3 * dt);
     ball.h += ball.vh * dt;
-    ball.x += ball.vx * dt;
-    ball.y += ball.vy * dt;
+    ball.x = ball.cx + ball.h * (gv.x / G) + ball.vx * ball.tF;
+    ball.y = ball.cy + ball.h * (gv.y / G) + ball.vy * ball.tF;
     if (ball.h <= ballR_m() && ball.vh < 0) {
       var es = edgeState(ball.x, ball.y);
       if (es === 0) bounceAt();
@@ -325,6 +351,7 @@ function physStep(dt) {
       else loseBall();
     }
   } else {
+    ball.cx = ball.x; ball.cy = ball.y; // точка контакта всегда «под мячом» в качении
     applyPush();
     ball.vx += gv.x * dt; ball.vy += gv.y * dt;
     var gxy = Math.sqrt(gv.x * gv.x + gv.y * gv.y);
@@ -343,13 +370,14 @@ function physStep(dt) {
 var mouse = { tx: 0, ty: 0 };
 var tapStart = null;
 function doPush() {
+  if (state !== 'play' || ball.gone) return; // клик по «Играть» не подбрасывает мяч
   var now = performance.now();
   pulseBuf.push({ t: now, up: 17 });
   if (pulseBuf.length > 6) pulseBuf.shift();
 }
 addEventListener('mousemove', function (e) {
-  mouse.tx = (e.clientX / W - 0.5) * 2 * 0.42;
-  mouse.ty = (e.clientY / H - 0.5) * 2 * 0.42;
+  mouse.tx = (e.clientX / W - 0.5) * 2 * MOUSE_TILT;
+  mouse.ty = (e.clientY / H - 0.5) * 2 * MOUSE_TILT;
 });
 addEventListener('mousedown', function (e) {
   ensureAudio();
@@ -357,10 +385,10 @@ addEventListener('mousedown', function (e) {
   doPush();
 });
 addEventListener('keydown', function (e) {
-  if (e.code === 'ArrowLeft') mouse.tx = -0.42;
-  if (e.code === 'ArrowRight') mouse.tx = 0.42;
-  if (e.code === 'ArrowUp') mouse.ty = -0.42;
-  if (e.code === 'ArrowDown') mouse.ty = 0.42;
+  if (e.code === 'ArrowLeft') mouse.tx = -MOUSE_TILT;
+  if (e.code === 'ArrowRight') mouse.tx = MOUSE_TILT;
+  if (e.code === 'ArrowUp') mouse.ty = -MOUSE_TILT;
+  if (e.code === 'ArrowDown') mouse.ty = MOUSE_TILT;
   if (e.code === 'Space' || e.code === 'Enter') { ensureAudio(); doPush(); }
   if (e.code === 'KeyR' && state === 'over') startGame();
 });
@@ -376,16 +404,16 @@ cv.addEventListener('touchstart', function (e) {
   if (Math.abs(t.clientX - W / 2) < 60 && Math.abs(t.clientY - (H - 60)) < 60) { diag = !diag; e.preventDefault(); return; }
   tapStart = { x: t.clientX, y: t.clientY, t: performance.now() };
   if (mode !== 'gyro') {
-    mouse.tx = (t.clientX / W - 0.5) * 2 * 0.42;
-    mouse.ty = (t.clientY / H - 0.5) * 2 * 0.42;
+    mouse.tx = (t.clientX / W - 0.5) * 2 * MOUSE_TILT;
+    mouse.ty = (t.clientY / H - 0.5) * 2 * MOUSE_TILT;
   }
   e.preventDefault();
 }, { passive: false });
 cv.addEventListener('touchmove', function (e) {
   var t = e.touches[0];
   if (mode !== 'gyro') {
-    mouse.tx = (t.clientX / W - 0.5) * 2 * 0.42;
-    mouse.ty = (t.clientY / H - 0.5) * 2 * 0.42;
+    mouse.tx = (t.clientX / W - 0.5) * 2 * MOUSE_TILT;
+    mouse.ty = (t.clientY / H - 0.5) * 2 * MOUSE_TILT;
   }
   e.preventDefault();
 }, { passive: false });
@@ -400,7 +428,7 @@ cv.addEventListener('touchend', function (e) {
 
 // ================= СТАРТ =================
 function startGame() {
-  score = 0; updHUD(); resetBall();
+  score = 0; updHUD(); resetBall(); pulseBuf.length = 0;
   document.getElementById('start').style.display = 'none';
   document.getElementById('over').style.display = 'none';
   state = 'play'; startT = performance.now();
