@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Зеркальная ракетка — прототип</title>
+<!-- SDK Яндекс Игр: на платформе отдаёт свою версию; локально файла нет, игра работает без него -->
+<script src="/sdk.js"></script>
+<style>
+  html,body{margin:0;height:100%;background:#05070c;overflow:hidden;
+    font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+    -webkit-user-select:none;user-select:none;touch-action:none;overscroll-behavior:none;}
+  #c{display:block;width:100vw;height:100vh;}
+  .layer{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    color:#4a3f78;text-align:center;pointer-events:none;}
+  #start,#over,#shop,#records{background:rgba(250,248,255,.93);backdrop-filter:blur(6px);pointer-events:auto;}
+  .title{font-size:clamp(24px,6vw,42px);font-weight:800;letter-spacing:.02em;margin:0 0 8px;
+    text-shadow:0 3px 0 rgba(120,100,200,.18);}
+  .sub{font-size:clamp(13px,3.4vw,16px);opacity:.78;max-width:37em;line-height:1.55;margin:0 14px 18px;}
+  .btn{pointer-events:auto;display:block;width:min(80vw,320px);margin:8px auto;padding:14px 18px;
+    border:0;border-radius:16px;font-size:16px;font-weight:700;color:#fff;
+    background:linear-gradient(180deg,#ff9a6b,#ff6f61);cursor:pointer;
+    box-shadow:0 5px 0 #d9534a;}
+  .btn:active{transform:translateY(3px);box-shadow:0 2px 0 #d9534a;}
+  .btn.ghost{background:#fff;color:#5a4f8a;border:1px solid #e6e0f5;box-shadow:0 4px 0 #e3ddf2;}
+  .btn.ghost:active{transform:translateY(2px);box-shadow:0 2px 0 #e3ddf2;}
+  #over{display:none;}
+  .big{font-size:clamp(40px,10vw,72px);font-weight:800;margin:6px 0 2px;}
+  #toast{position:fixed;top:14%;left:0;right:0;text-align:center;font-size:clamp(15px,4.2vw,21px);
+    color:#d94f45;opacity:0;transition:opacity .25s;pointer-events:none;font-weight:700;}
+  #btnMute{position:fixed;top:10px;right:10px;z-index:5;border:1px solid #eee6fa;border-radius:12px;width:40px;height:40px;
+    font-size:18px;background:#fff;color:#4a3f78;cursor:pointer;box-shadow:0 2px 0 #e3ddf2;}
+  #coinsHUD{position:fixed;top:10px;left:10px;z-index:5;font-size:16px;font-weight:800;
+    background:#fff;border:1px solid #eee6fa;border-radius:12px;padding:8px 12px;color:#4a3f78;
+    box-shadow:0 2px 0 #e3ddf2;}
+  #shop{background:rgba(250,248,255,.95);overflow-y:auto;}
+  .shop-list{width:min(92vw,430px);}
+  .ball-row{display:flex;align-items:center;gap:10px;background:#fff;
+    border:1px solid #eee6fa;border-radius:14px;padding:10px 12px;margin:6px 0;text-align:left;
+    box-shadow:0 2px 0 #ece6f8;}
+  .ball-prev{width:34px;height:34px;border-radius:50%;flex:0 0 auto;border:2px solid rgba(74,63,120,.15);}
+  .ball-info{flex:1;min-width:0;}
+  .ball-name{font-size:15px;font-weight:700;}
+  .ball-desc{font-size:12px;color:#7a70a0;line-height:1.35;}
+  .ball-acts{display:flex;flex-direction:column;gap:4px;}
+  .ball-btn{border:0;border-radius:9px;padding:5px 10px;font-size:12px;font-weight:700;cursor:pointer;
+    background:#fff;color:#4a3f78;border:1px solid #e6e0f5;box-shadow:0 2px 0 #e3ddf2;white-space:nowrap;}
+  .ball-btn.rub{background:#ffd257;color:#5a4a10;}
+  .ball-btn.sel{background:#3fce87;color:#fff;box-shadow:0 2px 0 #2ba568;}
+  .ball-btn:disabled{opacity:.45;cursor:default;box-shadow:none;}
+  .lb-list{width:min(92vw,430px);}
+  .lb-row{display:flex;align-items:center;gap:10px;background:#fff;
+    border:1px solid #eee6fa;border-radius:11px;padding:8px 12px;margin:4px 0;text-align:left;font-size:14px;
+    box-shadow:0 2px 0 #ece6f8;}
+  .lb-row.me{background:#e7f9ef;border-color:#bfe9d4;}
+  .lb-rank{width:2.2em;opacity:.6;flex:0 0 auto;}
+  .lb-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .lb-score{font-weight:700;}
+  .lb-tabs{display:flex;gap:6px;margin:4px 0 10px;}
+  .lb-tab{border:1px solid #d9d2f0;border-radius:10px;padding:5px 12px;font-size:13px;
+    color:#4a3f78;background:#fff;cursor:pointer;box-shadow:0 2px 0 #ece6f8;}
+  .lb-tab.on{background:#4a3f78;color:#fff;border-color:#4a3f78;box-shadow:0 2px 0 #372e5e;}
+  .lb-tab.off{opacity:.4;cursor:default;}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="toast"></div>
+<button id="btnMute" aria-label="Звук">🔊</button>
+<div id="coinsHUD">🪙 0</div>
+<div id="shop" class="layer" style="display:none">
+  <h1 class="title">Мячики</h1>
+  <p class="sub" style="margin-bottom:10px">Монеты капают за удары в игре и за просмотр рекламы. Донат — для мячей, что заметно меняют игру.</p>
+  <div class="shop-list" id="shopList"></div>
+  <button class="btn ghost" id="btnShopClose" style="margin-top:12px">Назад</button>
+</div>
+<div id="records" class="layer" style="display:none">
+  <h1 class="title">Рекорды</h1>
+  <div class="lb-tabs" id="lbTabs"></div>
+  <div class="lb-list" id="lbList"></div>
+  <div class="sub" id="lbNote" style="font-size:13px;margin-top:10px"></div>
+  <button class="btn ghost" id="btnLbClose" style="margin-top:12px">Назад</button>
+</div>
+<div id="start" class="layer">
+  <h1 class="title">ЗЕРКАЛЬНАЯ РАКЕТКА</h1>
+  <p class="sub">Экран — зеркальная ракетка. Мяч невидим: вы видите только его <b>отражение</b> на глянцевой панели.
+     Подброшенный мяч уходит <b>перпендикулярно зеркалу</b> — отражение сжимается из круга в точку,
+     падая — снова растёт. Наклон зеркала меняет угол отскока и скатывает лежащий мяч к опущенному краю.<br><br>
+     <b>ПК:</b> мышь двигает зеркальце, ←→ — наклон, клик — подброс, рывок мыши вверх в момент касания — сильный удар.<br>
+     <b>Телефон:</b> движение руки ведёт зеркальце, наклон экрана — угол отскока, толчок вверх — сила удара.</p>
+  <button class="btn" id="btnMouse">Играть мышью (ПК)</button>
+  <button class="btn ghost" id="btnSensor">Играть с датчиками (телефон)</button>
+  <button class="btn ghost" id="btnShop">Мячики и монеты</button>
+  <button class="btn ghost" id="btnRecords">Рекорды</button>
+</div>
+<div id="over" class="layer">
+  <div class="title">Мяч потерян</div>
+  <div class="big" id="overScore">0</div>
+  <div class="sub" id="overBest"></div>
+  <button class="btn" id="btnAgain">Ещё раз</button>
+  <button class="btn ghost" id="btnOverLb">Рекорды</button>
+</div>
+
+<script>
+"use strict";
+/* ============ ЗЕРКАЛЬНАЯ РАКЕТКА: прототип v0.4 ============
+   Экран — вид на поверхность зеркала. Мяч живёт перпендикулярно ему:
+   «высота» мяча — это уход вглубь зеркала, и отражение сжимается с высотой
+   (как настоящий: виртуальный образ отодвигается за стекло).
+   Отскок — отражение скорости от нормали поверхности: наклон меняет угол.
+   Лежащий мяч скатывается с наклонённого зеркала. */
+
+const clamp=(v,a,b)=>v<a?a:v>b?b:v;
+const rand=(a,b)=>a+Math.random()*(b-a);
+const G=9.81;
+const MHALF=0.70;             // половина ширины зеркала, м (вся видимая зона = зеркало)
+const MHY=0.90;               // высота центра зеркала над полом, м
+const FLOOR_Y=0.06;           // ниже — мяч потерян
+const TILT_MAX=0.35;          // макс. наклон, рад
+const D0=0.45;                // глаз—поверхность, м (масштаб «глубины» отражения)
+const SONAR_DT=0.42;
+
+let W=0,H=0;
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+function resize(){W=cv.width=Math.floor(innerWidth*devicePixelRatio);H=cv.height=Math.floor(innerHeight*devicePixelRatio);}
+addEventListener('resize',resize);resize();
+const pxPerM=()=>W/(2*MHALF);
+
+const S={
+  mode:'idle',
+  ball:{x:0,y:0.945,vx:0,vy:0,onHand:true,seen:false},
+  mirror:{x:0,vx:0,phi:0,phiT:0},
+  score:0,best:(()=>{try{return +(localStorage.getItem('bj_best')||0);}catch(e){return 0;}})(),
+  lastContact:-9,now:0,sonarT:0,
+  ripples:[],            // круги на зеркале в точке отскока
+  sparks:[],trail:[],squash:0,shake:0,edgePulse:0
+};
+
+/* ---------- каталог мячей и монетизация ---------- */
+const BALLS=[
+ {id:'classic',name:'Классический',color:'#ffffff',alpha:1,r:0.045,rest:0.5,pump:1.5,coinMult:1,
+  desc:'Ровный отскок, честный вес.',price:{coins:0}},
+ {id:'tennis',name:'Теннисный',color:'#a8e05f',alpha:1,r:0.036,rest:0.62,pump:1.5,coinMult:1,
+  desc:'Меньше и живее: держит высоту дольше, темп выше.',price:{coins:12}},
+ {id:'rubber',name:'Резиновый',color:'#ff5e6e',alpha:1,r:0.05,rest:0.7,pump:1.25,coinMult:1,
+  desc:'Очень упругий, но толчок проходит слабо — только точные удары.',price:{coins:20}},
+ {id:'lead',name:'Свинцовый',color:'#95a2c4',alpha:1,r:0.055,rest:0.34,pump:2.1,coinMult:2,
+  desc:'Почти не отскакивает, зато каждый удар — двойные монеты.',price:{coins:20,ad:true}},
+ {id:'ghost',name:'Призрачный',color:'#aee8ff',alpha:0.45,r:0.04,rest:0.55,pump:1.7,coinMult:3,
+  desc:'Полупрозрачный: глазу не за что зацепиться. Тройные монеты.',price:{coins:35,ad:true,rub:'ball_ghost'}},
+ {id:'gold',name:'Золотой',color:'#ffd257',alpha:1,r:0.043,rest:0.5,pump:1.6,coinMult:4,
+  desc:'Ход как у классического, но монеты x4. Статус.',price:{coins:60,ad:true,rub:'ball_gold'}}
+];
+const COINS_PER_AD=5;
+let coins=0,unlocked=['classic'],ballId='classic';
+try{
+  coins=+(localStorage.getItem('bj_coins')||0);
+  unlocked=JSON.parse(localStorage.getItem('bj_unlocked')||'["classic"]');
+  if(!unlocked.includes('classic'))unlocked.push('classic');
+  ballId=localStorage.getItem('bj_ball')||'classic';
+  if(!unlocked.includes(ballId))ballId='classic';
+}catch(e){}
+function persist(){try{
+  localStorage.setItem('bj_coins',String(coins));
+  localStorage.setItem('bj_unlocked',JSON.stringify(unlocked));
+  localStorage.setItem('bj_ball',ballId);}catch(e){}}
+const curBall=()=>BALLS.find(b=>b.id===ballId)||BALLS[0];
+const BR=()=>curBall().r;
+function coinsHUD(){document.getElementById('coinsHUD').textContent='🪙 '+coins;}
+
+/* ---------- ввод: мышь (ПК) ---------- */
+let mouse={x:null,pump:0},keys={};
+cv.addEventListener('pointermove',e=>{
+  mouse.x=e.clientX;
+  if(e.movementY!==undefined)
+    mouse.pump=clamp(mouse.pump*0.75+(-e.movementY)*0.25,-60,60); // рывок мыши вверх
+});
+cv.addEventListener('pointerdown',()=>{audioInit();if(S.mode==='play'&&S.ball.onHand)toss();});
+addEventListener('keydown',e=>{keys[e.code]=true;audioInit();
+  if(e.code==='Space'&&S.mode==='play'&&S.ball.onHand)toss();});
+addEventListener('keyup',e=>{keys[e.code]=false;});
+
+/* ---------- ввод: датчики (телефон) ---------- */
+let sensorMode=false,beta=0,gamma=0,flick=0,gz=null,latAcc=0,latVx=0;
+function onOrient(e){if(e.beta!=null)beta=e.beta;if(e.gamma!=null)gamma=e.gamma;}
+function onMotion(e){
+  const a=e.accelerationIncludingGravity;if(!a||a.x==null)return;
+  if(gz===null)gz=a.z;
+  gz=gz*0.94+a.z*0.06;
+  flick=flick*Math.exp(-0.06)+(a.z-gz)*0.06*7;   // толчок руки вверх
+  latAcc=-(a.x-gz*0);                            // боковое ускорение (знак — под настройку)
+}
+async function enableSensors(){
+  try{
+    if(window.DeviceMotionEvent&&typeof DeviceMotionEvent.requestPermission==='function'){
+      const r=await DeviceMotionEvent.requestPermission();
+      if(r!=='granted'){toast('Нет доступа к датчикам — играем мышью');return false;}
+    }
+    addEventListener('deviceorientation',onOrient);
+    addEventListener('devicemotion',onMotion);
+    return true;
+  }catch(err){toast('Датчики недоступны — играем мышью');return false;}
+}
+
+/* ---------- звук ---------- */
+let AC=null;
+function audioInit(){if(!AC){try{AC=new (window.AudioContext||window.webkitAudioContext)();}catch(e){}}if(AC&&AC.state==='suspended')AC.resume();}
+function beep(freq,pan,vol,dur=0.1,type='triangle'){
+  if(muted||!AC)return;
+  const t=AC.currentTime,o=AC.createOscillator(),g=AC.createGain();
+  o.type=type;o.frequency.setValueAtTime(freq,t);
+  g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(0.001,t+dur);
+  o.connect(g);
+  if(AC.createStereoPanner){const p=AC.createStereoPanner();p.pan.value=clamp(pan,-1,1);g.connect(p);p.connect(AC.destination);}
+  else g.connect(AC.destination);
+  o.start(t);o.stop(t+dur+0.03);
+}
+function buzz(p){if(navigator.vibrate)try{navigator.vibrate(p);}catch(e){}}
+const toastEl=document.getElementById('toast');let toastT=0;
+function toast(s,d=2000){toastEl.textContent=s;toastEl.style.opacity=1;toastT=S.now+d/1000;}
+
+/* ---------- SDK Яндекс Игр и реклама ---------- */
+let ysdk=null,advBusy=false,adTimer=null;
+let muted=false;try{muted=localStorage.getItem('bj_mute')==='1';}catch(e){}
+function setMute(m){muted=m;
+  document.getElementById('btnMute').textContent=m?'🔇':'🔊';
+  try{localStorage.setItem('bj_mute',m?'1':'0');}catch(e){}}
+function adsAudio(suspend){if(!AC)return;try{suspend?AC.suspend():AC.resume();}catch(e){}}
+function gpStart(){try{ysdk&&ysdk.features&&ysdk.features.GameplayAPI&&ysdk.features.GameplayAPI.start();}catch(e){}}
+function gpStop(){try{ysdk&&ysdk.features&&ysdk.features.GameplayAPI&&ysdk.features.GameplayAPI.stop();}catch(e){}}
+(function initYsdk(){
+  if(!window.YaGames)return; /* локально SDK нет — graceful degradation */
+  YaGames.init().then(s=>{ysdk=s;
+    try{if(ysdk.features&&ysdk.features.LoadingAPI)ysdk.features.LoadingAPI.ready();}catch(e){}
+    try{initPayments();}catch(e){}
+  }).catch(()=>{});
+})();
+/* звук и геймплей на паузу при уходе со вкладки */
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){adsAudio(true);gpStop();}
+  else{adsAudio(false);if(S.mode==='play')gpStart();}
+});
+function showOver(){
+  S.mode='over';gpStop();
+  S.best=Math.max(S.best,S.score);try{localStorage.setItem('bj_best',S.best);}catch(e){}
+  const earned=Math.max(1,Math.round(S.score*curBall().coinMult/2));
+  coins+=earned;persist();coinsHUD();
+  document.getElementById('overScore').textContent=S.score;
+  document.getElementById('overBest').textContent='Рекорд: '+S.best+' · +'+earned+' монет';
+  document.getElementById('over').style.display='flex';
+}
+function die(){
+  buzz([50,60,50]);beep(150,0,0.25,0.3,'sawtooth');
+  showOver(); /* сначала игрок видит результат */
+  try{submitScoreLB();}catch(e){} /* результат в общий лидерборд */
+  /* реклама — с задержкой; мгновенный «Ещё раз» её отменяет */
+  if(ysdk&&ysdk.adv&&!advBusy&&!adTimer){
+    adTimer=setTimeout(()=>{
+      adTimer=null;
+      if(S.mode!=='over'||advBusy)return;
+      advBusy=true;adsAudio(true);
+      ysdk.adv.showFullscreenAdv({callbacks:{
+        onClose:()=>{advBusy=false;adsAudio(false);},
+        onError:()=>{advBusy=false;adsAudio(false);}
+      }});
+    },500);
+  }
+}
+
+/* ---------- геометрия зеркала ---------- */
+function mirrorVecs(){
+  const c=Math.cos(S.mirror.phi),s=Math.sin(S.mirror.phi);
+  return{d:{x:c,y:s},n:{x:-s,y:c}};   // d — вдоль поверхности, n — нормаль (вверх)
+}
+const surfY=dx=>MHY+dx*Math.tan(S.mirror.phi);   // высота поверхности в точке dx
+
+/* ---------- геймплей ---------- */
+function resetBall(){
+  S.ball={x:0,y:surfY(0)+BR(),vx:0,vy:0,onHand:true,seen:false};
+  S.mirror={x:0,vx:0,phi:0,phiT:0};
+  S.score=0;S.ripples.length=0;
+}
+function startGame(){resetBall();S.mode='play';
+  if(adTimer){clearTimeout(adTimer);adTimer=null;} /* мгновенный перезапуск — реклама не нужна */
+  document.getElementById('start').style.display='none';
+  document.getElementById('over').style.display='none';
+  toast('Тап — подброс мяча',1800);
+  gpStart();}
+function toss(){
+  const b=S.ball,{d,n}=mirrorVecs();
+  const pow=2.5+rand(0,0.4);
+  b.vx=pow*n.x+clamp(S.mirror.vx*0.4,-0.9,0.9);   // подброс вдоль нормали зеркала
+  b.vy=pow*n.y;
+  b.onHand=false;
+  S.lastContact=S.now;
+  beep(520,0,0.12);buzz(15);
+}
+function contact(){
+  const b=S.ball,{d,n}=mirrorVecs();
+  const vn=b.vx*n.x+b.vy*n.y;                    // к поверхности (отриц.)
+  const vt=b.vx*d.x+b.vy*d.y;
+  const upIn=clamp(sensorMode?flick:mouse.pump*0.05,0,2.6);
+  const cb=curBall();
+  let vnOut=-vn*cb.rest+upIn*cb.pump;            // упругость и отдача — у каждого мяча свои
+  if(vnOut<0.5){                                 // затух — ложится на зеркало
+    b.onHand=true;b.vx=0;b.vy=0;
+    b.y=surfY(b.x-S.mirror.x)+BR();
+    S.squash=1;
+    beep(210,0,0.08,0.09);buzz(8);
+    return;
+  }
+  vnOut=Math.min(vnOut,4.2);
+  const vtOut=clamp(vt*0.7+S.mirror.vx*1.0,-1.8,1.8);
+  b.vx=vtOut*d.x+vnOut*n.x;
+  b.vy=vtOut*d.y+vnOut*n.y;
+  b.y=surfY(b.x-S.mirror.x)+BR();
+  S.squash=1;S.edgePulse=1;
+  spawnSparks(screenX(b.x-S.mirror.x),H*0.55,cb.color,8+Math.round(upIn*5),(120+vnOut*45)*devicePixelRatio);
+  if(upIn>0.15)S.shake=(4+upIn*3)*devicePixelRatio;
+  if(sensorMode)flick=0;
+  mouse.pump=0;
+  S.lastContact=S.now;
+  if(upIn>0.15){                                 // очки только за настоящий удар рукой
+    S.score++;
+    beep(280+b.vy*120,clamp(b.x-S.mirror.x,-1,1),0.24);
+    buzz(b.vy>3?28:14);
+  }else beep(340,0,0.07,0.06);
+  S.ripples.push({dx:b.x-S.mirror.x,t0:S.now});   // круг остаётся на поверхности зеркала
+  if(vnOut<1.2)toast('Мяч затухает — толкните зеркальце вверх!');
+}
+function update(dt){
+  S.now+=dt;
+  /* --- управление зеркалом --- */
+  if(sensorMode){
+    latVx=latVx*Math.exp(-dt*1.6)+latAcc*dt*1.1;   // интеграл бокового ускорения
+    latAcc*=Math.exp(-dt*6);
+    S.mirror.vx=clamp(latVx,-2.2,2.2);
+    S.mirror.x=clamp(S.mirror.x+S.mirror.vx*dt,-2.6,2.6);
+    S.mirror.phiT=clamp(gamma/30,-1,1)*TILT_MAX;   // наклон экрана = наклон зеркала
+    S.mirror.phi+=(S.mirror.phiT-S.mirror.phi)*Math.min(1,dt*9);
+  }else{
+    if(mouse.x!==null){
+      const tx=clamp((mouse.x*devicePixelRatio-W/2)/pxPerM(),-MHALF*2.6,MHALF*2.6);
+      const k=1-Math.exp(-dt*14);
+      S.mirror.vx=(tx-S.mirror.x)*k/Math.max(dt,0.001);
+      S.mirror.x+=(tx-S.mirror.x)*k;
+    }else S.mirror.vx*=Math.exp(-dt*8);
+    let tdir=0;
+    if(keys.ArrowLeft||keys.KeyA)tdir-=1;
+    if(keys.ArrowRight||keys.KeyD)tdir+=1;
+    if(tdir)S.mirror.phiT=clamp(S.mirror.phiT+tdir*dt*1.1,-TILT_MAX,TILT_MAX);
+    S.mirror.phi+=(S.mirror.phiT-S.mirror.phi)*Math.min(1,dt*10);
+  }
+  mouse.pump*=Math.exp(-dt*9);
+  flick*=Math.exp(-dt*5);
+
+  /* затухание эффектов (идёт и после смерти — чтобы не зависали) */
+  S.squash*=Math.exp(-dt*6);
+  S.shake*=Math.exp(-dt*7);
+  S.edgePulse*=Math.exp(-dt*5);
+  for(let i=S.trail.length-1;i>=0;i--){if(S.now-S.trail[i].t>0.35)S.trail.splice(i,1);}
+  for(let i=S.sparks.length-1;i>=0;i--){
+    const p=S.sparks[i];
+    p.x+=p.vx*dt;p.y+=p.vy*dt;
+    p.vx*=Math.exp(-dt*3);p.vy*=Math.exp(-dt*3);
+    p.life-=dt;
+    if(p.life<=0)S.sparks.splice(i,1);
+  }
+
+  const b=S.ball;
+  if(S.mode!=='play')return;
+
+  if(b.onHand){
+    /* лежит на поверхности и скатывается с наклона */
+    b.vx+=(-G*Math.sin(S.mirror.phi))*dt;
+    b.vx*=Math.exp(-dt*2.4);
+    b.x+=b.vx*dt;
+    const dx=b.x-S.mirror.x;
+    if(Math.abs(dx)>MHALF-BR()){
+      b.onHand=false;b.vy=0;S.lastContact=S.now;
+      toast('Мяч скатился с зеркала!');
+    }else{
+      b.y=surfY(dx)+BR();
+    }
+  }else{
+    b.vy-=G*dt;b.x+=b.vx*dt;b.y+=b.vy*dt;
+    const {d,n}=mirrorVecs();
+    const dx=b.x-S.mirror.x;
+    const ys=surfY(dx);
+    if((b.vx*n.x+b.vy*n.y)<0 && b.y-BR()<=ys && Math.abs(dx)<=MHALF+0.02 && S.now-S.lastContact>0.13)
+      contact();
+    if(b.y<=FLOOR_Y&&b.vy<0){die();return;}
+  }
+
+  /* сонар: подсказка на слух, когда мяч вне зеркала */
+  if(!b.onHand&&!b.seen){
+    if(S.now-S.sonarT>SONAR_DT){
+      S.sonarT=S.now;
+      beep(620,clamp((b.x-S.mirror.x)/1.6,-1,1),0.055,0.07,'sine');
+    }
+  }
+  /* круги от отскока */
+  for(let i=S.ripples.length-1;i>=0;i--){
+    if(S.now-S.ripples[i].t0>0.6)S.ripples.splice(i,1);
+  }
+  if(toastT&&S.now>toastT){toastEl.style.opacity=0;toastT=0;}
+}
+
+/* ---------- отрисовка: экран = поверхность зеркала ---------- */
+const screenX=wx=>W/2+wx*pxPerM();      // wx — смещение от центра зеркала
+const sizeOf=hs=>clamp(D0/(D0+Math.max(hs,0)),0.14,1.3); // глубина = уход «в» зеркало
+function render(){
+  ctx.clearRect(0,0,W,H);
+  ctx.save();
+  if(S.shake>0.3)ctx.translate((Math.random()-0.5)*S.shake,(Math.random()-0.5)*S.shake);
+  /* конфетный фон с мягкими пятнами */
+  const bg=ctx.createLinearGradient(0,0,0,H);
+  bg.addColorStop(0,'#ffe9d2');bg.addColorStop(0.5,'#fde3f0');bg.addColorStop(1,'#e3e9ff');
+  ctx.fillStyle=bg;ctx.fillRect(-8,-8,W+16,H+16);
+  blob(W*0.5+Math.sin(S.now*0.13)*W*0.25,H*0.28,W*0.45,'rgba(255,178,150,.20)');
+  blob(W*0.5+Math.cos(S.now*0.09)*W*0.3,H*0.8,W*0.4,'rgba(150,170,255,.20)');
+  blob(W*0.2+Math.sin(S.now*0.07+2)*W*0.1,H*0.5,W*0.3,'rgba(150,240,200,.16)');
+  /* глянцевая панель зеркала со скруглением */
+  const px0=8*devicePixelRatio,pw=W-16*devicePixelRatio,ph=H-16*devicePixelRatio,cr=26*devicePixelRatio;
+  ctx.save();
+  ctx.shadowColor='rgba(90,80,160,.20)';ctx.shadowBlur=26*devicePixelRatio;ctx.shadowOffsetY=6*devicePixelRatio;
+  rr(px0,px0,pw,ph,cr);
+  const pg=ctx.createLinearGradient(0,0,0,H);
+  pg.addColorStop(0,'#ffffff');pg.addColorStop(1,'#e9edf6');
+  ctx.fillStyle=pg;ctx.fill();
+  ctx.restore();
+  /* наклон: опущенный край темнее */
+  if(Math.abs(S.mirror.phi)>0.01){
+    const a=Math.min(0.14,Math.abs(S.mirror.phi)*0.4);
+    const g2=S.mirror.phi>0?ctx.createLinearGradient(0,0,W,0):ctx.createLinearGradient(W,0,0,0);
+    g2.addColorStop(0,'rgba(70,60,120,0)');g2.addColorStop(1,`rgba(70,60,120,${a})`);
+    ctx.save();rr(px0,px0,pw,ph,cr);ctx.clip();
+    ctx.fillStyle=g2;ctx.fillRect(0,0,W,H);ctx.restore();
+  }
+  /* тонкий контур панели */
+  ctx.save();rr(px0,px0,pw,ph,cr);
+  ctx.strokeStyle='rgba(255,255,255,.9)';ctx.lineWidth=3*devicePixelRatio;ctx.stroke();
+  ctx.strokeStyle='rgba(120,105,190,.12)';ctx.lineWidth=1*devicePixelRatio;ctx.stroke();
+  ctx.restore();
+
+  const b=S.ball;
+  const dx=b.x-S.mirror.x;
+  const hs=b.onHand?0:Math.max(0,b.y-surfY(dx));
+  const imgVisible=S.mode==='play'&&Math.abs(dx)<=MHALF+0.02;
+
+  /* мягкие круги отскока */
+  for(const r of S.ripples){
+    const age=(S.now-r.t0)/0.6;
+    const rr2=(BR()*pxPerM())*(1+age*5);
+    ctx.save();
+    ctx.globalAlpha=0.35*(1-age);
+    ctx.strokeStyle=curBall().color;ctx.lineWidth=3*devicePixelRatio;
+    ctx.beginPath();ctx.arc(screenX(r.dx),H*0.55,Math.max(rr2,2),0,7);ctx.stroke();
+    ctx.restore();
+  }
+  /* след мяча */
+  for(const tr of S.trail){
+    const age=(S.now-tr.t)/0.35;
+    ctx.save();
+    ctx.globalAlpha=0.22*(1-age)*curBall().alpha;
+    ctx.fillStyle=tr.c;
+    ctx.beginPath();ctx.arc(tr.x,tr.y,Math.max(tr.r*(1-age*0.6),2),0,7);ctx.fill();
+    ctx.restore();
+  }
+  /* мягкий столбик до мяча */
+  if(S.mode==='play'&&imgVisible){
+    ctx.save();ctx.globalAlpha=0.10;
+    const grd=ctx.createLinearGradient(0,H,0,H*0.55);
+    grd.addColorStop(0,'rgba(0,0,0,0)');grd.addColorStop(1,curBall().color);
+    ctx.strokeStyle=grd;ctx.lineWidth=3*devicePixelRatio;
+    ctx.beginPath();ctx.moveTo(screenX(dx),H);ctx.lineTo(screenX(dx),H*0.55);ctx.stroke();
+    ctx.restore();
+  }
+  /* мяч: сплющивание в касании, растяжение в полёте */
+  let rot=0,sx=1,sy=1;
+  if(S.mode==='play'&&imgVisible){
+    if(!b.onHand){
+      const sp=Math.hypot(b.vx,b.vy);
+      const st=clamp(1+sp*0.055,1,1.4);
+      rot=Math.atan2(b.vy,b.vx);sx=st;sy=1/st;
+    }else if(S.squash>0.01){
+      const {n}=mirrorVecs();
+      rot=Math.atan2(n.y,n.x);
+      sx=1+S.squash*0.4;sy=1-S.squash*0.4;
+    }
+    if(b.onHand){
+      drawBall(W/2,H*0.55,BR()*pxPerM()*sizeOf(0),rot,sx,sy);
+      ctx.fillStyle='rgba(74,63,120,.5)';
+      ctx.font=`${Math.round(13*devicePixelRatio)}px system-ui`;ctx.textAlign='center';
+      ctx.fillText('тап — подброс',W/2,H*0.4);
+      b.seen=true;
+    }else{
+      drawBall(screenX(dx),H*0.55,BR()*pxPerM()*sizeOf(hs),rot,sx,sy);
+      S.trail.push({x:screenX(dx),y:H*0.55,r:BR()*pxPerM()*sizeOf(hs),t:S.now,c:curBall().color});
+      if(S.trail.length>24)S.trail.shift();
+      b.seen=true;
+    }
+  }else if(S.mode==='play'){
+    b.seen=false;
+    lostHint(b);
+  }
+  /* конфетти */
+  for(const p of S.sparks){
+    ctx.save();
+    ctx.globalAlpha=clamp(p.life/0.5,0,1)*curBall().alpha;
+    ctx.fillStyle=p.color;
+    ctx.beginPath();ctx.arc(p.x,p.y,2.6*devicePixelRatio,0,7);ctx.fill();
+    ctx.restore();
+  }
+  /* HUD */
+  ctx.save();
+  ctx.font=`800 ${Math.round(34*devicePixelRatio)}px system-ui`;ctx.textAlign='center';
+  ctx.shadowColor='rgba(255,255,255,.9)';ctx.shadowBlur=6*devicePixelRatio;ctx.shadowOffsetY=3*devicePixelRatio;
+  ctx.fillStyle='#4a3f78';
+  ctx.fillText(String(S.score),W/2,H*0.09);
+  ctx.restore();
+  ctx.fillStyle='rgba(74,63,120,.45)';
+  ctx.font=`${Math.round(12*devicePixelRatio)}px system-ui`;
+  ctx.fillText('рекорд '+S.best,W/2,H*0.09+22*devicePixelRatio);
+  /* компас наклона зеркала */
+  const bw=Math.min(W*0.4,240*devicePixelRatio);
+  ctx.strokeStyle='rgba(74,63,120,.22)';ctx.lineWidth=3*devicePixelRatio;
+  ctx.beginPath();ctx.moveTo(W/2-bw/2,H*0.9);ctx.lineTo(W/2+bw/2,H*0.9);ctx.stroke();
+  ctx.fillStyle='#ff7b6b';
+  ctx.beginPath();ctx.arc(W/2+(S.mirror.phi/TILT_MAX)*bw/2,H*0.9,7*devicePixelRatio,0,7);ctx.fill();
+  ctx.fillStyle='rgba(74,63,120,.45)';
+  ctx.font=`${Math.round(11*devicePixelRatio)}px system-ui`;
+  ctx.fillText('наклон зеркала',W/2,H*0.9+20*devicePixelRatio);
+  ctx.restore();
+}
+function lostHint(b){
+  const side=Math.sign(b.x-S.mirror.x)||1;
+  const x=(side<0?0.06:0.94)*W,y=H*0.5;
+  const pulse=0.4+0.5*Math.sin(S.now*6);
+  ctx.save();ctx.globalAlpha=pulse;ctx.fillStyle='#ff5e6e';
+  ctx.beginPath();
+  ctx.moveTo(x,y-12*devicePixelRatio);ctx.lineTo(x,y+12*devicePixelRatio);
+  ctx.lineTo(x+side*14*devicePixelRatio,y);ctx.closePath();ctx.fill();
+  ctx.restore();
+  ctx.fillStyle='rgba(74,63,120,.7)';
+  ctx.font=`${Math.round(14*devicePixelRatio)}px system-ui`;ctx.textAlign='center';
+  ctx.fillText(side>0?'мяч справа — ведите зеркальце вправо':'мяч слева — ведите зеркальце влево',W/2,H*0.3);
+}
+function mixHex(hex,t,k){
+  const a=parseInt(hex.slice(1),16),c=parseInt(t.slice(1),16);
+  const ch=sh=>Math.round(((a>>sh)&255)+(((c>>sh)&255)-((a>>sh)&255))*k);
+  return `rgb(${ch(16)},${ch(8)},${ch(0)})`;
+}
+function rr(x,y,w,h,r){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.arcTo(x+w,y,x+w,y+h,r);
+  ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r);
+  ctx.arcTo(x,y,x+w,y,r);
+  ctx.closePath();
+}
+function blob(x,y,r,color){
+  const g=ctx.createRadialGradient(x,y,0,x,y,r);
+  g.addColorStop(0,color);g.addColorStop(1,'rgba(255,255,255,0)');
+  ctx.fillStyle=g;ctx.fillRect(x-r,y-r,r*2,r*2);
+}
+function spawnSparks(px,py,color,count,speed){
+  for(let i=0;i<count;i++){
+    const a=rand(0,Math.PI*2),sp=speed*rand(0.3,1.1);
+    S.sparks.push({x:px,y:py,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,life:rand(0.3,0.55),
+      color:i%3===1?'#ffffff':(i%3===2?'#ffd257':color)});
+    if(S.sparks.length>48)S.sparks.shift();
+  }
+}
+function drawBall(px,py,r,rot,sx,sy){
+  const cb=curBall();
+  /* мягкая тень на стекле */
+  ctx.save();
+  ctx.globalAlpha=0.16*cb.alpha;
+  ctx.fillStyle='#4a3f78';
+  ctx.beginPath();
+  ctx.ellipse(px,py+r*0.8,Math.max(r*0.95,2.5),Math.max(r*0.5,1.5),0,0,7);
+  ctx.fill();
+  ctx.restore();
+  /* объёмный глянцевый шар */
+  ctx.save();
+  ctx.globalAlpha=cb.alpha;
+  ctx.translate(px,py);ctx.rotate(rot);ctx.scale(sx,sy);
+  const g=ctx.createRadialGradient(-r*0.38,-r*0.42,r*0.1,0,0,r*1.05);
+  g.addColorStop(0,mixHex(cb.color,'#ffffff',0.55));
+  g.addColorStop(0.55,cb.color);
+  g.addColorStop(1,mixHex(cb.color,'#2a2440',0.4));
+  ctx.beginPath();ctx.arc(0,0,Math.max(r,2.2*devicePixelRatio),0,7);
+  ctx.fillStyle=g;ctx.fill();
+  const hl=ctx.createRadialGradient(-r*0.35,-r*0.45,0,-r*0.35,-r*0.45,r*0.55);
+  hl.addColorStop(0,'rgba(255,255,255,.95)');
+  hl.addColorStop(1,'rgba(255,255,255,0)');
+  ctx.fillStyle=hl;
+  ctx.beginPath();ctx.arc(-r*0.35,-r*0.45,r*0.55,0,7);ctx.fill();
+  ctx.restore();
+}
+
+/* ---------- магазин мячей ---------- */
+let payments=null;
+async function initPayments(){try{
+  if(ysdk&&ysdk.getPayments)payments=await ysdk.getPayments({signed:false});}catch(e){}}
+function watchAd(onReward){
+  if(!ysdk||!ysdk.adv){toast('Реклама доступна только на платформе Яндекса');return;}
+  if(advBusy)return;
+  advBusy=true;adsAudio(true);let got=false;
+  ysdk.adv.showRewardedVideo({callbacks:{
+    onRewarded:()=>{got=true;},
+    onClose:()=>{advBusy=false;adsAudio(false);if(got)onReward();},
+    onError:()=>{advBusy=false;adsAudio(false);}
+  }});
+}
+function buyWithCoins(ball){
+  if(coins<ball.price.coins){toast('Не хватает монет — рекламу можно посмотреть здесь же');return;}
+  coins-=ball.price.coins;unlocked.push(ball.id);ballId=ball.id;persist();coinsHUD();renderShop();
+  toast(ball.name+' — ваш!',2000);
+}
+function buyWithRub(ball){
+  if(!payments||!payments.purchase){toast('Донат подключается на платформе Яндекса');return;}
+  payments.purchase({id:ball.price.rub}).then(()=>{
+    unlocked.push(ball.id);ballId=ball.id;persist();coinsHUD();renderShop();
+    toast(ball.name+' — ваш!',2000);
+  }).catch(()=>toast('Покупка не прошла'));
+}
+function selectBall(id){ballId=id;persist();renderShop();}
+function renderShop(){
+  const box=document.getElementById('shopList');box.innerHTML='';
+  for(const b of BALLS){
+    const owned=unlocked.includes(b.id),sel=ballId===b.id;
+    const priceTxt=[];
+    if(b.price.coins)priceTxt.push(b.price.coins+' монет');
+    if(b.price.ad)priceTxt.push('реклама');
+    if(b.price.rub)priceTxt.push('донат');
+    const row=document.createElement('div');row.className='ball-row';
+    row.innerHTML=`<div class="ball-prev" style="background:${b.color};opacity:${b.alpha};box-shadow:0 0 12px ${b.color}"></div>
+      <div class="ball-info"><div class="ball-name">${b.name}${sel?' — выбран':''}</div>
+      <div class="ball-desc">${b.desc} · ${priceTxt.join(' / ')}</div></div>`;
+    const acts=document.createElement('div');acts.className='ball-acts';
+    if(sel){const s=document.createElement('button');s.className='ball-btn sel';s.disabled=true;s.textContent='Выбран';acts.appendChild(s);}
+    else if(owned){const s=document.createElement('button');s.className='ball-btn';s.textContent='Выбрать';s.onclick=()=>selectBall(b.id);acts.appendChild(s);}
+    else{
+      if(b.price.coins){const c=document.createElement('button');c.className='ball-btn';c.textContent=b.price.coins+' монет';c.onclick=()=>buyWithCoins(b);acts.appendChild(c);}
+      if(b.price.ad){const a=document.createElement('button');a.className='ball-btn';a.textContent='За рекламу';
+        a.onclick=()=>watchAd(()=>{if(!unlocked.includes(b.id)){unlocked.push(b.id);ballId=b.id;persist();coinsHUD();renderShop();toast(b.name+' — ваш!',2000);}});acts.appendChild(a);}
+      if(b.price.rub){const r=document.createElement('button');r.className='ball-btn rub';r.textContent='Купить';r.onclick=()=>buyWithRub(b);acts.appendChild(r);}
+    }
+    row.appendChild(acts);box.appendChild(row);
+  }
+  const ad=document.createElement('button');ad.className='btn ghost';
+  ad.style.width='min(92vw,420px)';ad.style.marginTop='10px';
+  ad.textContent='Смотреть рекламу: +'+COINS_PER_AD+' монет';
+  ad.onclick=()=>watchAd(()=>{coins+=COINS_PER_AD;persist();coinsHUD();renderShop();toast('+'+COINS_PER_AD+' монет',1600);});
+  box.appendChild(ad);
+}
+
+/* ---------- лидерборды ---------- */
+const LB_NAME='series';    /* техническое название — создать в консоли, вкладка «Лидерборды» */
+let lbScale='global';
+const LB_SCALES=[['global','Общий'],['city','Город'],['region','Регион'],['country','Страна']];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+/* «значимое место»: сообщения по масштабам — механика готова, геоданные подтянутся с серверной частью */
+function milestone(scale,rank){
+  const where={global:'в общем зачёте',city:'в вашем городе',region:'в вашем регионе',country:'в стране'}[scale]||'';
+  if(rank<=3)return 'Пьедестал: место '+rank+' '+where+'!';
+  if(rank<=10)return 'Топ-10 '+where+'!';
+  if(rank<=25)return 'Топ-25 '+where+'!';
+  if(rank<=100)return 'Первая сотня '+where+'!';
+  return 'Ваше место: '+rank;
+}
+async function submitScoreLB(){
+  if(!ysdk||!ysdk.leaderboards)return;
+  try{
+    if(await ysdk.isAvailableMethod('leaderboards.setScore'))
+      await ysdk.leaderboards.setScore(LB_NAME,S.score);   /* не чаще 1 р/с — только на смерти */
+  }catch(e){}
+}
+async function fetchLB(){
+  const list=document.getElementById('lbList');
+  const note=document.getElementById('lbNote');
+  list.innerHTML='';note.textContent='';
+  let data=null;
+  if(ysdk&&ysdk.leaderboards){
+    try{data=await ysdk.leaderboards.getEntries(LB_NAME,{quantityTop:10,includeUser:true,quantityAround:5});}
+    catch(e){}
+  }
+  if(data&&data.entries&&data.entries.length){
+    for(const e of data.entries){
+      const me=data.userRank>0&&e.rank===data.userRank;
+      const name=esc((e.player&&e.player.publicName)||'Игрок');
+      const row=document.createElement('div');
+      row.className='lb-row'+(me?' me':'');
+      row.innerHTML=`<span class="lb-rank">${e.rank+1}</span><span class="lb-name">${me?'Вы · ':''}${name}</span><span class="lb-score">${e.score}</span>`;
+      list.appendChild(row);
+    }
+    if(data.userRank>0)note.textContent=milestone('global',data.userRank);
+  }else{
+    const row=document.createElement('div');row.className='lb-row';
+    row.innerHTML='<span class="lb-rank">—</span><span class="lb-name">Рейтинг доступен на платформе Яндекс Игр</span><span class="lb-score">'+S.best+'</span>';
+    list.appendChild(row);
+  }
+  if(ysdk&&ysdk.isAvailableMethod){
+    try{
+      const can=await ysdk.isAvailableMethod('leaderboards.setScore');
+      if(!can)note.textContent=(note.textContent?note.textContent+' ':'')+'Войдите в аккаунт Яндекса, чтобы попадать в рейтинг.';
+    }catch(e){}
+  }
+}
+function renderLbTabs(){
+  const box=document.getElementById('lbTabs');box.innerHTML='';
+  for(const[key,title]of LB_SCALES){
+    const t=document.createElement('button');
+    t.className='lb-tab'+(key===lbScale?' on':' off');
+    t.textContent=title;
+    if(key!=='global')t.onclick=()=>toast('Рейтинги по городу, региону и стране появятся с серверной частью рейтинга',2600);
+    box.appendChild(t);
+  }
+}
+function openRecords(){
+  document.getElementById('records').style.display='flex';
+  renderLbTabs();fetchLB();
+}
+
+/* ---------- цикл ---------- */
+let last=performance.now();
+function frame(t){const dt=clamp((t-last)/1000,0.001,0.033);last=t;update(dt);render();requestAnimationFrame(frame);}
+requestAnimationFrame(frame);
+
+/* ---------- кнопки ---------- */
+document.getElementById('btnMouse').onclick=()=>{audioInit();sensorMode=false;setMute(muted);startGame();};
+document.getElementById('btnSensor').onclick=async()=>{audioInit();sensorMode=await enableSensors();setMute(muted);startGame();};
+document.getElementById('btnAgain').onclick=e=>{e.stopPropagation();audioInit();startGame();};
+document.getElementById('btnMute').onclick=()=>setMute(!muted);
+document.getElementById('btnShop').onclick=()=>{document.getElementById('shop').style.display='flex';renderShop();};
+document.getElementById('btnShopClose').onclick=()=>{document.getElementById('shop').style.display='none';};
+document.getElementById('btnRecords').onclick=()=>openRecords();
+document.getElementById('btnOverLb').onclick=()=>openRecords();
+document.getElementById('btnLbClose').onclick=()=>{document.getElementById('records').style.display='none';};
+if(muted)document.getElementById('btnMute').textContent='🔇';
+coinsHUD();
+</script>
+</body>
+</html>
