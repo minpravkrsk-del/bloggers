@@ -70,20 +70,14 @@ resize(); addEventListener('resize', resize);
 // ================= ПАРАМЕТРЫ ФИЗИКИ =================
 var G = 9.81;            // гравитация, м/с2
 var REST = 0.62;         // коэффициент восстановления (сколько скорости возвращает отскок)
-var ROLL_FR = 7;         // сопротивление качения, 1/с (мягкое сукно ракетки)
-var PUSH_K = 0.17;       // сила рывка: прибавка скорости за каждый м/с2 пика ускорения
-var PUSH_MIN = 4;        // порог рывка, м/с2 (мягкие дрожания руки не подбрасывают)
-var PUSH_MAX = 22;       // потолок пика рывка
-var MAX_LAUNCH = 3.3;    // потолок скорости подброса, м/с
 var PUSH_K = 0.03;       // сила рывка: подскок ~2 см при типичном толчке
 var PUSH_MIN = 4;        // порог рывка, м/с2 (мягкие дрожания руки не подбрасывают)
 var PUSH_MAX = 22;       // потолок пика рывка
 var MAX_LAUNCH = 0.7;    // потолок скорости подброса, м/с (~2.5 см высоты)
-var ROLL_FR = 26;        // сопротивление качения, 1/с (мяч ползёт, а не срывается)
-var ROLL_VMAX = 0.12;    // предел скорости качения, м/с (~0.3 с на полэкрана) (~0.23 с на полэкрана)
-var DEAD_TILT = 0.8;     // мертвая зона наклона, м/с2 (~4.7 градуса)     // предел скорости качения, м/с
-var MOUSE_TILT = 0.14;   // амплитуда наклона в резервном режиме (курсор в углу ≈ 8°) мыши/пальца
-var DEAD_V = 0.06;       // порог скорости покоя
+var DEAD_TILT = 0.8;     // мертвая зона наклона, м/с2 (~4.7 градуса)
+var MOUSE_TILT = 0.14;   // амплитуда наклона в резервном режиме (курсор в углу ≈ 8°)
+var LEVEL_K = 0.10;      // «уровень камеры»: отклон мяча от центра = этот коэффициент × наклон
+var LEVEL_PULL = 5;      // скорость стягивания мяча к его точке уровня, 1/с
 var FORGIVE_M = 0.02;    // прощение края в полёте, м (борт)
 var PAD_W_M = 0.072;     // физическая ширина телефона, м (для метрического масштаба)
 var PULSE_MS = 140;      // окно памяти рывка
@@ -125,8 +119,8 @@ function lowpass(dst, src, k) { dst.x += (src.x - dst.x) * k; dst.y += (src.y - 
 function onOrientation(e) {
   if (e.beta === null || e.gamma === null || e.beta === undefined) return;
   ori.ready = true; ori.last = performance.now(); oriCount++;
-  ori.b += ((e.beta - ori.offB) - ori.b) * 0.2;
-  ori.g += ((e.gamma - ori.g) - ori.g) * 0.2;
+  ori.b += (e.beta - ori.offB - ori.b) * 0.2;
+  ori.g += (e.gamma - ori.offG - ori.g) * 0.2;
 }
 
 function updateGvFromAngles() {
@@ -384,15 +378,15 @@ function physStep(dt) {
   } else {
     ball.cx = ball.x; ball.cy = ball.y; // точка контакта всегда «под мячом» в качении
     applyPush();
-    ball.vx += gv.x * dt; ball.vy += gv.y * dt;
-    var gxy = Math.sqrt(gv.x * gv.x + gv.y * gv.y);
-    var sp = Math.sqrt(ball.vx * ball.vx + ball.vy * ball.vy);
-    if (gxy < DEAD_TILT && sp < DEAD_V) { ball.vx = 0; ball.vy = 0; }
-    var f = ROLL_FR * dt; if (f > 0.9) f = 0.9;
-    ball.vx -= ball.vx * f; ball.vy -= ball.vy * f;
-    if (ball.vx > ROLL_VMAX) ball.vx = ROLL_VMAX; if (ball.vx < -ROLL_VMAX) ball.vx = -ROLL_VMAX;
-    if (ball.vy > ROLL_VMAX) ball.vy = ROLL_VMAX; if (ball.vy < -ROLL_VMAX) ball.vy = -ROLL_VMAX;
-    ball.x += ball.vx * dt; ball.y += ball.vy * dt;
+    // «УРОВЕНЬ КАМЕРЫ»: мяч как пузырёк уровня — отъезжает от центра на расстояние,
+    // пропорциональное наклону, и застывает там. Выпрямил — вернулся в центр.
+    var tgx = LEVEL_K * (gv.x / G), tgy = LEVEL_K * (gv.y / G);
+    if (Math.abs(gv.x) < DEAD_TILT) tgx = 0;
+    if (Math.abs(gv.y) < DEAD_TILT) tgy = 0;
+    ball.vx = (tgx - ball.x) * LEVEL_PULL;
+    ball.vy = (tgy - ball.y) * LEVEL_PULL;
+    ball.x += ball.vx * dt;
+    ball.y += ball.vy * dt;
     if (!inBounds(ball.x, ball.y)) loseBall();
   }
 }
